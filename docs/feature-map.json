@@ -3,9 +3,27 @@
   "project": "tough-trial",
   "features": [
     {
+      "id": "ui.exploration",
+      "title": "探索 · 我的问题",
+      "purpose": "保存自己想弄明白的问题，准备好后从原问题建立一棵成长树。",
+      "aliases": ["想探索的问题", "问题转树"],
+      "preconditions": ["个人开发版的探索入口可记录问题；转树需要启用任务。"],
+      "user_path": ["探索 → 记问题 → 保存", "问题详情 → 转为成长树 → 核对最初六项 → 创建", "另一台设备的探索 → 原问题 → 查看成长树"],
+      "operations": [
+        {"kind": "ui", "entry": "探索 → 记问题／编辑问题", "effect": "write", "authorization": "点保存后写入本机，已连接的设备通过同一份日程同步问题、想法和树根关联。"},
+        {"kind": "ui", "entry": "问题详情 → 转为成长树", "effect": "write", "authorization": "用户确认树名及六项后创建任务；再次查看已建立的树只导航。"}
+      ],
+      "acceptance": [
+        {"source": "docs/superpowers/specs/2026-11-19-exploration-tab.md", "expected": "问题与想法可双向同步。转树后两端均能从原问题进入同一个根，同字段发生冲突时可选择保留的版本。"}
+      ],
+      "ontology_refs": [],
+      "evidence": [{"path": "docs/superpowers/specs/2026-11-19-exploration-tab.md", "sha256": "196c7206e46f7797025db60ef9638d912dc70f95f5aee5332397d527abc6ac86"}, {"path": "docs/qa/2026-11-19-exploration.md", "sha256": "0eb395ea9354fe4681297f921e301c6943335f1be61b7a09184a7b94a1023861"}, {"path": "docs/qa/2026-11-19-exploration-sync.md", "sha256": "03235c7044f5af548e6d3c3170a4f939ed0ff8272a082ec828bcd6cd5c7889c0"}],
+      "delivery": {"assessed_on": "2026-11-19", "implementation": "implemented", "technical_verification": "core-and-native-tests", "human_acceptance": "design-approved", "release": "mac-development-and-internal-testflight-60", "open_items": "iPhone 真机待安装 60 版及跨设备体验验收。"}
+    },
+    {
       "id": "ui.capture",
       "title": "随手记",
-      "purpose": "定位安装版与设计不一致反馈涉及的源码、原生评审素材和验收来源；实际视觉验收另行执行。",
+      "purpose": "定位随手记编辑/阅读界面的原生 UI 与视觉验收来源；Capture 原文、附件及导入来源的跨端协议单独记录于 data.capture-sync。",
       "aliases": [
         "随手记",
         "界面不一致",
@@ -21,7 +39,8 @@
       "user_path": [
         "在 iPhone 打开 Tough Trial → 随手记，查看标题、输入区与底栏。",
         "开发者通过 Feature Map 定位 ui.capture，doctor → plan → run → verify。",
-        "结合旧原生截图及当前真机截图人工核对；本 CLI 不替代设备交互验收。"
+        "结合旧原生截图及当前真机截图人工核对；本 CLI 不替代设备交互验收。",
+        "在同步面板查看“随手记”同步状态与冲突；协议实现和数据验收见 data.capture-sync。"
       ],
       "operations": [
         {
@@ -69,7 +88,7 @@
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/design-system.md",
@@ -121,7 +140,7 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2CaptureStore.swift",
@@ -186,7 +205,7 @@
         "human_acceptance": "pending",
         "roadmap_stage": "R1",
         "status_source": "docs/roadmap.md",
-        "open_items": "TestFlight 17 可读性反馈未关闭；当前自然口述、真实整理和文件交互待验收。"
+        "open_items": "TestFlight 17 可读性反馈是历史 UI 问题，需对当前原生界面复核；自然口述、真实整理和文件交互仍待验收。原文/附件同步已单独跟踪于 data.capture-sync。"
       }
     },
     {
@@ -207,7 +226,8 @@
         "今天",
         "在评审站按功能筛选，查看来源、实现与同功能画面。",
         "今天 → 右上角菜单 → 计划提醒 → 选择规划 → 设置日期与时间",
-        "今天 → 整页滚动查看规划时间线 → 已完成项 → 点开恢复"
+        "今天 → 整页滚动查看规划时间线 → 已完成项 → 点开恢复",
+        "今天 → 任务卡片上的设置时间/修改时间 → 选择开始时间 → 保存；可取消或清除时间"
       ],
       "operations": [
         {
@@ -247,13 +267,25 @@
         {
           "source": "docs/qa/2026-10-06-milestone.md",
           "expected": "10/6 源码阶段收束，按限定验证和保留的失败历史核对；23 号未分发，手机及服务验收仍开放。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-task-actions.md",
+          "expected": "两端加入今天、日期调整、任务组树、完成停止计时和跨页定位已验证；34 项核心专项、4 项新 UI 与 3 项 UI 回归通过。Mac 31 已安装并核对原数据；iPhone 31 已上传 Apple，处理与真机安装状态未确认，见本轮 QA。全仓仍有一项既有迁移断言失败。"
+        },
+        {
+          "source": "docs/qa/2026-11-12-today-order.md",
+          "expected": "手机与 Mac 共用按具体时间升序、无时间置后的投影；相同时间稳定排序，完成及恢复不换位。测试与安装状态见本轮 QA。"
+        },
+        {
+          "source": "docs/qa/2026-11-12-today-plan-time.md",
+          "expected": "未开始任务直接设置当天计划时间，不主动请求通知；每日任务只改当天。实际操作和发布结果见验收记录。"
         }
       ],
       "ontology_refs": [],
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/qa/2026-09-20-today-queue-native-review.md",
@@ -261,7 +293,7 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2TodayView.swift",
@@ -297,7 +329,7 @@
         },
         {
           "path": "Sources/ToughTrialV2App/V2AppStoreTaskEditing.swift",
-          "sha256": "eb72374a43dc6ee487e42a1cdb2bcd6f8f17905f57ff1e9dfe7c3b3bf1c3fe91"
+          "sha256": "acf5778069d922c3cb151b7dd62c60588e3b88c8f428c6fad829f8984b44dc30"
         },
         {
           "path": "Sources/ToughTrialV2App/V2NativeServices.swift",
@@ -402,11 +434,75 @@
         {
           "path": "docs/qa/2026-10-06-milestone.md",
           "sha256": "63b4b66e9450106507254a67b5e2933a6b905ba29c23092c3e0c557d09c4a1a5"
+        },
+        {
+          "path": "docs/qa/2026-10-21-task-actions.md",
+          "sha256": "f9df8410b3976b7046753ba24ba10ab2b2bc0fdbdc1be25e7a773252febaa59d"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-21-task-actions-and-navigation.md",
+          "sha256": "d4d5b4ff01ab1e9286c399d7e564759a309bd57b1c92bf36a8a18c94b93fcbac"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskActions.swift",
+          "sha256": "9ea1e4018c96f15b8d5e646db8404c915d6b15ecf644e3f6ac44034469245070"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskActionsView.swift",
+          "sha256": "13a298695acbb0ca7e68f8da826463205b6f4f0135962a3bff0f9714117e750c"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskCompletion.swift",
+          "sha256": "e5a1aa797e329fd099d242a8aa25e2373280ce0877e31132a95389cbcab45a72"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GrowthTree.swift",
+          "sha256": "e00f696c468f0a740d04f60e6f8af50b3f995bf28bec38ff90fe2d43111c5020"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TasksView.swift",
+          "sha256": "51d867fd3e41e8033e533d3929308f659fcf0eeb82376c9b02723f486f98183a"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GrowthTreeWorkspaceView.swift",
+          "sha256": "7156b40e17990cf898cac859c270519331719ee90750be346e2ae451dae2acfb"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskTimeView.swift",
+          "sha256": "868112386c1aebe21baad5c4589f423f751c686a611b422cd5d8e659257a28bb"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
+          "sha256": "4febab8e547e354100b052758839c170df9fee8de55edcc1853422cb879606fe"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskOptions.swift",
+          "sha256": "a2f3d71c2cb9f5e770c3f3b298eea4e81277fd296548fd18949cd3879fc0eb16"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2TaskActionTests.swift",
+          "sha256": "b60dd78bd09e437d6c86f49af38ac4efe5d6c8eeb1272150220c9010563ff68e"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2TaskEditorUITests.swift",
+          "sha256": "7eae262ea7778910fb72350f0bcd57b23fe0f9ba6570222117352684ad10af57"
+        },
+        {
+          "path": "Tests/ToughTrialMacUITests/MacTaskInteractionTests.swift",
+          "sha256": "ec89ebd0c22c7a7731f4dda4ffbdcbc9e3424fa34d87cdb5a5d0d26b70fa71cf"
+        },
+        {
+          "path": "docs/qa/2026-11-12-today-order.md",
+          "sha256": "5660f6566c91d7805e62a12496cad31773464e989f5a8888c550d24913ac9808"
+        },
+        {
+          "path": "docs/qa/2026-11-12-today-plan-time.md",
+          "sha256": "12b7ea37076fd3c9cf3107c6c780d67fd19e43296aa92ee97f4fa0b2c5c5d075"
         }
       ],
       "ui": {
         "route": "今天",
-        "implementation_status": "原生统一时间线、整页滚动、明确已完成与弱化呈现、计划提醒已实现；21 号局部交互通过，当前手机版本待更新",
+        "implementation_status": "任务操作与跨页面定位已打通，两端限定交互通过；发布与真机状态见 2026-10-21 QA。",
         "code": [
           {
             "path": "Sources/ToughTrialV2App/V2TodayView.swift",
@@ -548,20 +644,24 @@
     {
       "id": "ui.tasks.list",
       "title": "任务列表",
-      "purpose": "在同一列表按进行中、未开始、已完成查看全部未归档任务；保留编辑、完成恢复和撤销。",
+      "purpose": "按最近添加或最近更新倒序浏览当前任务；完成项移至已完成，提供5秒最新完成撤回及加入今日/成长树快捷入口。 标题与正文共用单文档保存命令；详情编辑和助手日程的同字段更新共用同一快照变更规则。",
       "aliases": [
         "任务列表",
-        "三组任务",
         "未开始",
         "进行中",
-        "已完成"
+        "已完成",
+        "最近添加",
+        "最近更新",
+        "时间分组"
       ],
       "preconditions": [
-        "项目源码和本地评审素材可读；图片中的 App 控件不可操作。"
+        "使用已更新的 iPhone / Mac 原生客户端；修改任务需要本地数据可写。",
+        "评审素材中的控件不可操作；正式安装包状态见本轮 QA。"
       ],
       "user_path": [
-        "任务 → 列表 → 进行中 / 未开始 / 已完成",
-        "点击标题编辑；点击完成图标完成或恢复，回执可撤销。",
+        "任务 → 列表 → 最近添加 / 最近更新 → 当前 / 进行中 / 未开始 / 已完成",
+        "点击完成后从当前列表移除；右下角5秒内撤回最新一次，或在已完成中手动恢复。",
+        "任务行点加入今日；点加入成长树选择上级目标或分支，可新建上级目标。",
         "在评审站查看生产原生截图、来源和对应代码。"
       ],
       "operations": [
@@ -570,6 +670,12 @@
           "entry": "任务 → 列表",
           "effect": "read-only",
           "authorization": "仅导航查看；写入任务、记账、分享或上传需按各业务既有授权执行。"
+        },
+        {
+          "kind": "ui",
+          "entry": "任务 → 列表 → 完成 / 撤回 / 加入今日 / 加入成长树",
+          "effect": "write",
+          "authorization": "按用户明确点击修改本机任务状态、今日安排或父子关系；复用既有同步与撤销规则，不自动开始计时。"
         }
       ],
       "acceptance": [
@@ -588,13 +694,49 @@
         {
           "source": "docs/qa/2026-10-06-milestone.md",
           "expected": "10/6 源码阶段收束，按限定验证和保留的失败历史核对；23 号未分发，手机及服务验收仍开放。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-task-list-chronology.md",
+          "expected": "5 项核心规则、1 项 iPhone 操作、4 项不同 Mac 操作用例通过；Mac30已更新，iPhone30上传成功待Apple处理。全量测试仍有既有迁移版本断言失败，不代表全仓全绿。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-task-actions.md",
+          "expected": "两端加入今天、日期调整、任务组树、完成停止计时和跨页定位已验证；34 项核心专项、4 项新 UI 与 3 项 UI 回归通过。Mac 31 已安装并核对原数据；iPhone 31 已上传 Apple，处理与真机安装状态未确认，见本轮 QA。全仓仍有一项既有迁移断言失败。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-task-list-focus.md",
+          "expected": "当前排除已完成；完成提供5秒最新撤回；行内加入今日/成长树。36项核心/草稿测试及4条不同iPhone UI场景通过，最终Mac编译通过；Mac界面待解锁，尚未发布。"
+        },
+        {
+          "source": "docs/superpowers/specs/2026-05-30-tough-trial-interaction-redesign-design-zh.md",
+          "expected": "连续文档输入映射到既有 title/note；首段为空不保存；未修改文档不改更新时间；编辑基准过期时不覆盖后续修改。"
+        },
+        {
+          "source": "Tests/ToughTrialWorkspaceTests/V2TaskActionTests.swift",
+          "expected": "覆盖无变化编辑不更新时间、编辑器与日程应用相同文档字段及原子撤销。"
+        },
+        {
+          "source": "Tests/ToughTrialV2AppTests/V2TaskEditingTests.swift",
+          "expected": "覆盖身份/排期/计时保留、撤销、旧基准拒写、空标题拒写、重载持久化及写盘失败。"
+        },
+        {
+          "source": "Tests/ToughTrialUITests/V2TaskDocumentUITests.swift",
+          "expected": "覆盖连续输入按回车进入正文并保存；当前 Mac 两项实际交互通过，iPhone UI 回归仍在定位。"
+        },
+        {
+          "source": "Tests/ToughTrialUITests/V2TaskEditorUITests.swift",
+          "expected": "点标题或正文进入编辑。核对返回、禁用保存、取消后继续、保存、恢复原草稿再返回、撤销上次真实修改和完成状态。"
+        },
+        {
+          "source": "Tests/ToughTrialUITests/V2TaskClassificationUITests.swift",
+          "expected": "只改任务类型也可保存。取消保留原分类，清空后可撤销。"
         }
       ],
       "ontology_refs": [],
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/qa/2026-09-14-four-task-views.md",
@@ -602,11 +744,11 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2TasksView.swift",
-          "sha256": "9293f345675c7607cb53e915aad762440ee0c513952145d2085e039eccb0eeb5"
+          "sha256": "51d867fd3e41e8033e533d3929308f659fcf0eeb82376c9b02723f486f98183a"
         },
         {
           "path": "outputs/contacts-design-review/assets/tasks-list-device-20260921.png",
@@ -622,7 +764,7 @@
         },
         {
           "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
-          "sha256": "211cb79f869206b791a832a1ffdea35fd400c6355cfcd5c8e42213f768a9bb10"
+          "sha256": "4febab8e547e354100b052758839c170df9fee8de55edcc1853422cb879606fe"
         },
         {
           "path": "Tests/ToughTrialV2AppTests/V2TodayQueueTests.swift",
@@ -630,11 +772,11 @@
         },
         {
           "path": "Tests/ToughTrialUITests/V2TaskEditorUITests.swift",
-          "sha256": "4ab5a7b40ef0b8ad596f355ecb45cfb95f58fe345f6c82ef99a17833ca13e067"
+          "sha256": "7eae262ea7778910fb72350f0bcd57b23fe0f9ba6570222117352684ad10af57"
         },
         {
           "path": "Tests/ToughTrialMacUITests/MacTaskInteractionTests.swift",
-          "sha256": "a815e4cf5b0c965b34d5aff83adca1f3e06b19ce1583c6d2eef244ad7ef8b309"
+          "sha256": "ec89ebd0c22c7a7731f4dda4ffbdcbc9e3424fa34d87cdb5a5d0d26b70fa71cf"
         },
         {
           "path": "docs/qa/2026-10-05-task-list-groups.md",
@@ -658,7 +800,7 @@
         },
         {
           "path": "docs/design-system.md",
-          "sha256": "9956aeb07a975a9bfe1dafe15f55be0d4ef1fc2f1e0627e609911ac0c342e1e2"
+          "sha256": "21d9326b9ef0e39cbcac0ce893c3f92d4225d34bb27aa5b69dfe53c589e0379c"
         },
         {
           "path": "Sources/ToughTrialV2App/V2Theme.swift",
@@ -679,11 +821,119 @@
         {
           "path": "docs/qa/2026-10-06-milestone.md",
           "sha256": "63b4b66e9450106507254a67b5e2933a6b905ba29c23092c3e0c557d09c4a1a5"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskListPresentation.swift",
+          "sha256": "eef68ab0188de384bbbb3b397f7bb1d68091643d26eee3cc901042057939b9cf"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2TaskListPresentationTests.swift",
+          "sha256": "06ba74389bf588ffee8d2e6b6311429161123fd41f85c27f0ddf185ef60c1569"
+        },
+        {
+          "path": "docs/qa/2026-10-21-task-list-chronology.md",
+          "sha256": "58cd0853f082d2019dade1844850af24b4ffea614cfa4aed8828649cc8a068a6"
+        },
+        {
+          "path": "docs/qa/assets/2026-10-21-task-list/iphone.png",
+          "sha256": "3b5fa774783973114e9edeaf4ab79f3ae4697bfb533b4bcf6ec5448517d64429"
+        },
+        {
+          "path": "docs/qa/assets/2026-10-21-task-list/mac.png",
+          "sha256": "878961e9c685ce44e82dfffaca4aa85ea1edd35d176ea36ad9664bfc03143794"
+        },
+        {
+          "path": "docs/qa/2026-10-21-task-actions.md",
+          "sha256": "f9df8410b3976b7046753ba24ba10ab2b2bc0fdbdc1be25e7a773252febaa59d"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-21-task-actions-and-navigation.md",
+          "sha256": "d4d5b4ff01ab1e9286c399d7e564759a309bd57b1c92bf36a8a18c94b93fcbac"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskActions.swift",
+          "sha256": "9ea1e4018c96f15b8d5e646db8404c915d6b15ecf644e3f6ac44034469245070"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskActionsView.swift",
+          "sha256": "999ea7f3796c77bb6cdd398b4adcf014464797d7e1c64a804033df2e510f9f06"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskCompletion.swift",
+          "sha256": "e5a1aa797e329fd099d242a8aa25e2373280ce0877e31132a95389cbcab45a72"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GrowthTree.swift",
+          "sha256": "e00f696c468f0a740d04f60e6f8af50b3f995bf28bec38ff90fe2d43111c5020"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GrowthTreeWorkspaceView.swift",
+          "sha256": "7156b40e17990cf898cac859c270519331719ee90750be346e2ae451dae2acfb"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskTimeView.swift",
+          "sha256": "868112386c1aebe21baad5c4589f423f751c686a611b422cd5d8e659257a28bb"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskOptions.swift",
+          "sha256": "a2f3d71c2cb9f5e770c3f3b298eea4e81277fd296548fd18949cd3879fc0eb16"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2TaskActionTests.swift",
+          "sha256": "b60dd78bd09e437d6c86f49af38ac4efe5d6c8eeb1272150220c9010563ff68e"
+        },
+        {
+          "path": "docs/qa/2026-10-21-task-list-focus.md",
+          "sha256": "d440949214a256d60c04850c8e48f250e38a97b2f57410f4d1d5dbbf97b67306"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2AppStoreTaskEditing.swift",
+          "sha256": "acf5778069d922c3cb151b7dd62c60588e3b88c8f428c6fad829f8984b44dc30"
+        },
+        {
+          "path": "Sources/ToughTrialAppShared/V2TaskWorkspace.swift",
+          "sha256": "204ca1e5e06f96f80f94b56761d163cedddb1303f4b002c3d972cb486fa0450f"
+        },
+        {
+          "path": "docs/qa/assets/2026-10-21-task-list-focus/iphone-current.png",
+          "sha256": "d713587aad725954c081671b412027e132301e3135ffa53c959e2f56fbee8525"
+        },
+        {
+          "path": "docs/qa/assets/2026-10-21-task-list-focus/iphone-completed.png",
+          "sha256": "ad06368268c3521cb40c53f9d059773c8399265ede28ad5d8037f1710060ae7e"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-05-30-tough-trial-interaction-redesign-design-zh.md",
+          "sha256": "9b0dcdad03a84b3a8c2d763baf598d062d9a505f06e010c20f884d0265768e68"
+        },
+        {
+          "path": "Tests/ToughTrialV2AppTests/V2TaskEditingTests.swift",
+          "sha256": "1c1ce7035b17602cc49d3ad0f2b4a11b126e192ed2b3206feab5017d36c625a6"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2TaskDocumentUITests.swift",
+          "sha256": "85cf716f4aeadff183167fca4967b1b64513af081d58a644502c7e00fccc20cd"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift",
+          "sha256": "ec09de6d70d98d937de8df639baa4a24f6012599a11b1ce5f18b52f72fe5035a"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskDocumentContent.swift",
+          "sha256": "3a79908f853651650caf0b5fb8e5fb553277a8f66846ac6a0a5a6f0de4805666"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleCommands.swift",
+          "sha256": "aff2413154084068fd94adf10c84895f630f68af607f34b3ede38a136b09caa7"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2TaskClassificationUITests.swift",
+          "sha256": "0028fa3f28b6568a7275b39a5cec2fd41807975b256b395a6cd6e1def3a54f0a"
         }
       ],
       "ui": {
         "route": "任务 → 列表",
-        "implementation_status": "iPhone 20 号 Debug 设计优化已实现；Mac 保留既有三组列表；19 号已上传、手机更新尚未确认",
+        "implementation_status": "任务操作与跨页面定位已打通，两端限定交互通过；发布与真机状态见 2026-10-21 QA。",
         "code": [
           {
             "path": "Sources/ToughTrialV2App/V2TasksView.swift",
@@ -760,35 +1010,75 @@
         ]
       },
       "delivery": {
-        "assessed_on": "2026-10-06",
+        "assessed_on": "2026-11-18",
         "implementation": "implemented",
-        "technical_verification": "scoped-runtime-and-ui-pass",
+        "technical_verification": "swiftpm-4-targets-478-tests-6-skipped-0-failed; ios-13-unit-pass; mac-two-interactions-pass; iphone-simulator-editor-interaction-pass; iphone-editor-clean-return-undo-and-classification-ui-pass",
         "human_acceptance": "pending",
-        "roadmap_stage": "R1",
+        "roadmap_stage": "R1 (历史优先级；本轮维护项见 roadmap 2026-11-18)",
         "status_source": "docs/roadmap.md",
-        "open_items": "20 号 Debug 任务列表设计优化及限定原生交互通过，尚未分发和人工确认；19 号已上传，测试群组可用与手机更新尚未确认。完整动态字号、VoiceOver、当前真机、Mac 运行态全交互待验收。"
-      }
+        "open_items": "个人设备人工验收待完成。本轮 iPhone 模拟器和 Mac 定向交互的具体范围见 roadmap。"
+      },
+      "code": [
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift",
+          "symbol": "V2Engine.updateTaskDocument(id:title:note:classification:expectedTask:at:)"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskDocumentContent.swift",
+          "symbol": "V2TaskDocumentContent"
+        },
+        {
+          "path": "Sources/ToughTrialAppShared/V2TaskWorkspace.swift",
+          "symbol": "V2TaskWorkspace"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
+          "symbol": "MacTaskWorkspaceView"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2AppStoreTaskEditing.swift",
+          "symbol": "V2AppStore.editTask"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleCommands.swift",
+          "symbol": "V2Engine.applyScheduleProposal"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TasksView.swift",
+          "symbol": "V2TaskDetailSheet"
+        }
+      ]
     },
     {
       "id": "ui.tasks.structure",
-      "title": "任务结构",
-      "purpose": "关联任务结构的产品入口、实现定位和现有评审页面；不替代实际验收。",
+      "title": "任务结构与成长树",
+      "purpose": "以真实父子任务呈现向上生长的树；六项起步可编辑，继续分叉和重挂后保留任务身份。",
       "aliases": [
-        "任务结构"
+        "任务结构",
+        "成长树",
+        "六次成功",
+        "正树",
+        "散任务收纳",
+        "未分类树",
+        "逐层加入树",
+        "分层移动任务"
       ],
       "preconditions": [
-        "项目源码和本地评审素材可读；图片中的 App 控件不可操作。"
+        "本地任务数据可写；既有父子任务直接显示为树，散碎任务留在列表；跨端成长元数据需要两端均升级。"
       ],
       "user_path": [
-        "任务 → 结构 → 共用未分类展示根 / 真实任务分支",
-        "在评审站按功能筛选，查看来源、实现与同功能画面。"
+        "任务 → 结构 → 选择已有树或从六项开始",
+        "拖动/缩放/折叠/聚焦；标题或节点导航打开详情",
+        "完成与撤销；编辑六项、继续拆分、调整位置或长成更大的树",
+        "任务列表或详情 → 加入成长树/调整树位置 → 先选择树根或新建树 → 逐层进入分支 → 明确移入；撤销恢复。",
+        "任务 → 结构 → 成长树操作 → 收纳散任务至未分类；保留既有树、完成状态、今日安排和计时记录。"
       ],
       "operations": [
         {
           "kind": "ui",
           "entry": "任务 → 结构",
-          "effect": "read-only",
-          "authorization": "仅导航查看；写入任务、记账、分享或上传需按各业务既有授权执行。"
+          "effect": "write",
+          "authorization": "用户明确保存、完成或撤销后通过共享任务命令写入；浏览与缩放不修改业务数据。"
         }
       ],
       "acceptance": [
@@ -811,13 +1101,49 @@
         {
           "source": "docs/superpowers/specs/2026-10-07-markmap-inverted-tree-design-zh.md",
           "expected": "用户确认旧 Markmap 视觉与向下展开；本轮只交付设计，进度聚合为明确假设，后续须用生产 SwiftUI 重拍并操作验收。"
+        },
+        {
+          "source": "docs/qa/2026-10-20-growth-tree-visuals.md",
+          "expected": "网页四版视觉候选；结构已获确认，视觉待选择；仅已记录的浏览器交互通过，不代替原生验收。"
+        },
+        {
+          "source": "docs/qa/2026-10-20-growth-tree-crown.md",
+          "expected": "网页交互检查通过，保留父子身份、五层默认与七层全树；2026-10-20 用户确认树形。原生实现与真机验收仍待。"
+        },
+        {
+          "source": "docs/qa/2026-10-20-growth-tree-flow.md",
+          "expected": "网页合成任务的限定交互检查与设计评审，不代表原生功能、持久化或同步完成。"
+        },
+        {
+          "source": "docs/qa/2026-10-20-growth-native.md",
+          "expected": "1.0（28）原生双端接入；测试范围、交付状态与开放项以当前 QA 为准，构建与上传不等同于用户验收。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-task-actions.md",
+          "expected": "两端加入今天、日期调整、任务组树、完成停止计时和跨页定位已验证；34 项核心专项、4 项新 UI 与 3 项 UI 回归通过。Mac 31 已安装并核对原数据；iPhone 31 已上传 Apple，处理与真机安装状态未确认，见本轮 QA。全仓仍有一项既有迁移断言失败。"
+        },
+        {
+          "source": "docs/qa/2026-10-23-tree-destination.md",
+          "expected": "分层浏览/搜索/取消不写入；确认后移动、新建并移入、独立成树和收纳可撤销；既有数据保留。以报告区分原生操作、自动化、未验范围和发布状态。"
+        },
+        {
+          "source": "Tests/ToughTrialWorkspaceTests/V2GrowthCommandsTests.swift",
+          "expected": "保留原文空行与缩进、旧多行标题分界，改名可撤销。调整六项阅读顺序保留各项的更新时间。"
+        },
+        {
+          "source": "Tests/ToughTrialUITests/V2GrowthTreeUITests.swift",
+          "expected": "通过详情的编辑入口保存带缩进与空行的枝条，重开核对完整正文。"
+        },
+        {
+          "source": "Tests/ToughTrialMacUITests/MacGrowthTreeUITests.swift",
+          "expected": "在 Mac 原生详情首屏打开编辑，保存后重新打开核对空行、缩进和末尾换行。"
         }
       ],
       "ontology_refs": [],
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/qa/2026-09-21-structure-modes.md",
@@ -825,11 +1151,11 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2TasksView.swift",
-          "sha256": "9293f345675c7607cb53e915aad762440ee0c513952145d2085e039eccb0eeb5"
+          "sha256": "51d867fd3e41e8033e533d3929308f659fcf0eeb82376c9b02723f486f98183a"
         },
         {
           "path": "Sources/ToughTrialV2App/V2InvertedTaskTreeView.swift",
@@ -893,7 +1219,7 @@
         },
         {
           "path": "docs/design-system.md",
-          "sha256": "9956aeb07a975a9bfe1dafe15f55be0d4ef1fc2f1e0627e609911ac0c342e1e2"
+          "sha256": "21d9326b9ef0e39cbcac0ce893c3f92d4225d34bb27aa5b69dfe53c589e0379c"
         },
         {
           "path": "Sources/ToughTrialV2App/V2RootView.swift",
@@ -986,12 +1312,236 @@
         {
           "path": "docs/qa/assets/2026-10-07-markmap/markmap-original-html-reference.png",
           "sha256": "05d8c8ccd6ae08627f4e718d24f9a860773519888677dbc5bb0f7a50f98d694a"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-visual-clear-20261020.png",
+          "sha256": "7c57d17f4fa70be01b3d55488370410843e666ce2802392a8151bdbca653499f"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-visual-grove-20261020.png",
+          "sha256": "6919a47d2e0a15a0e246381c592ab78b8c8ae30ccdfe7b32cde37197ec1f1964"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-visual-night-20261020.png",
+          "sha256": "f9e93175f3e6dad6885d1b55e9482e0bf2a5d85fe9e2b92a77b55a8e0f4eeb13"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-visual-ink-20261020.png",
+          "sha256": "87572dd3d4b40a7838ca68a7fbc7c7caf0fd54e66dc6ecb9afc4e645e0413a2e"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-tree.mjs",
+          "sha256": "1e5c72350355ff709b0cad19881092a605e353e986ac4c74155735d22d7f5a4f"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-tree-themes.mjs",
+          "sha256": "e2e7a8a1fc592fc01524211375e8228b40036f889b0e80b96ebf1feead14cf31"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-tree-themes.css",
+          "sha256": "96f884e0f5d243d15a74b6bd33583bee27da603340b75175073f8c98b9654415"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-visual-compare.mjs",
+          "sha256": "05519c1078c3aae756d3632eb862e95c360be2e5b45ac872e36299832a990781"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-19-growth-tree-options.md",
+          "sha256": "f3d20eae37cadcfc5cebaf99d6ad77a74a457b98fb10b7cb7411f2701c893316"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-crown-web-20261020.png",
+          "sha256": "88e3d09fce658a2a801157e295770edfea60e3ef2baebbc03c770b81162880a4"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-crown-layout.mjs",
+          "sha256": "cfb4abebc20bb90d8b87de1b9c77e6050ddd21fdb06b23941d59f6d417f7352b"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-crown-render.mjs",
+          "sha256": "fdac0fd801df736d6318880634ebd655682a026e935ecde83b88e6803a36a74f"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-20-growth-tree-interaction-design.md",
+          "sha256": "42fae79db08a2af68b406c1e0e0e8901122f40db5816586ee8a4dc9d37258695"
+        },
+        {
+          "path": "docs/qa/2026-10-20-growth-tree-flow.md",
+          "sha256": "d5a115c212946812844faadc27bd369da50fab5de4c34aa79ec6a9aa0881a25f"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-flow.css",
+          "sha256": "02ed761f75b0c970806f0888592508b3532a2901280564b01ef83921cabb650d"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-flow.mjs",
+          "sha256": "bf5f4906c35cef6357af30695ba332ce148b4fc815ecea641abee51d8f559388"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-flow.html",
+          "sha256": "97a48ff2af7202cd02dc88b98e0122d59ea0b82abdcfa2fb9b02fdb7926dabce"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-tree-data.mjs",
+          "sha256": "b1ea3277d7fa176d93a81a754cfabc2876c18720b5a1d6ce759fa16093e88036"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-crown.css",
+          "sha256": "3d0e76c255950abd7ab02a1969abb5de05502f53cad6095339fb0ac289bb2994"
+        },
+        {
+          "path": "outputs/contacts-design-review/growth-crown.html",
+          "sha256": "51297d8b5b59c0278cdf2a6c151dc22608807e3a2c16c701c4c5a3f996d3e8e3"
+        },
+        {
+          "path": "Tools/GrowthTreeReview/progress.test.mjs",
+          "sha256": "3c62beb6d86660300db2e85a483d72741addaf9bc6b0fd335ae4673ad29b10d2"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-flow-overview-20261020.png",
+          "sha256": "e8e26d8e9cd25daea9df3e36bfb79a63fcbc3dbe7205b21a7f64add0551ee743"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-flow-start-20261020.png",
+          "sha256": "dc308ba36a02a49f2ad8206acc0f498a11d38a81480698c9d565b4a1a9cd85ed"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-flow-six-20261020.png",
+          "sha256": "5952a75d4fcc5db021bc84be4d17b4274472cddf1491d6bcd2c5caca633f580e"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-flow-detail-20261020.png",
+          "sha256": "e6cabfae05bc84465aa86defaf1fb79717448e36cdd13b2db24b5a051ecaa6a9"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-flow-child-20261020.png",
+          "sha256": "e3487700241e7cbcad8d2b7dd87793162c3e7bc1105e0f98364c949d0da19da6"
+        },
+        {
+          "path": "outputs/contacts-design-review/assets/growth-flow-parent-20261020.png",
+          "sha256": "ba635d8437652724aa7d3498d04f2e75501a360cef2a84350251818101e13662"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GrowthTreeWorkspaceView.swift",
+          "sha256": "7156b40e17990cf898cac859c270519331719ee90750be346e2ae451dae2acfb"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GrowthTreeCanvas.swift",
+          "sha256": "c32b06bf78f616918b3fe893347a19c6d5822b90388c86f9e3e5d3b7018950ea"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GrowthTree.swift",
+          "sha256": "e00f696c468f0a740d04f60e6f8af50b3f995bf28bec38ff90fe2d43111c5020"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GrowthTreeLayout.swift",
+          "sha256": "1e841b5b8f8adb41c30b96416b4a6ba9ee5caa520b7573c5dd37c226146afb74"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
+          "sha256": "4febab8e547e354100b052758839c170df9fee8de55edcc1853422cb879606fe"
+        },
+        {
+          "path": "docs/qa/2026-10-20-growth-native.md",
+          "sha256": "e1304230b729bc85fdbc44f2dd1f5e04bb07496548bce2ad46de45fe2d08012f"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2GrowthCommandsTests.swift",
+          "sha256": "ad5fab0821b9639a380cd7d293130dec98fc3bf4191f41a7f17fb137831ce028"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2GrowthTreeLayoutTests.swift",
+          "sha256": "1a09f08ad889a37c5c4248953dcc359e006c0f7d9a16800909a0b319862feffd"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2GrowthTreeUITests.swift",
+          "sha256": "12b8f8adcb51c72147bfb6b3b1103cdbbabdc07961b8cdaa1fec23fda41641d7"
+        },
+        {
+          "path": "docs/qa/2026-10-21-task-actions.md",
+          "sha256": "f9df8410b3976b7046753ba24ba10ab2b2bc0fdbdc1be25e7a773252febaa59d"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-21-task-actions-and-navigation.md",
+          "sha256": "d4d5b4ff01ab1e9286c399d7e564759a309bd57b1c92bf36a8a18c94b93fcbac"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskActions.swift",
+          "sha256": "9ea1e4018c96f15b8d5e646db8404c915d6b15ecf644e3f6ac44034469245070"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskActionsView.swift",
+          "sha256": "7d55fb0ae08611c249ecb1a89ab4fa85a25a6349ede3e461e44413695eac5710"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskCompletion.swift",
+          "sha256": "e5a1aa797e329fd099d242a8aa25e2373280ce0877e31132a95389cbcab45a72"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskTimeView.swift",
+          "sha256": "868112386c1aebe21baad5c4589f423f751c686a611b422cd5d8e659257a28bb"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskOptions.swift",
+          "sha256": "a2f3d71c2cb9f5e770c3f3b298eea4e81277fd296548fd18949cd3879fc0eb16"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2TaskActionTests.swift",
+          "sha256": "b60dd78bd09e437d6c86f49af38ac4efe5d6c8eeb1272150220c9010563ff68e"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2TaskEditorUITests.swift",
+          "sha256": "7eae262ea7778910fb72350f0bcd57b23fe0f9ba6570222117352684ad10af57"
+        },
+        {
+          "path": "Tests/ToughTrialMacUITests/MacTaskInteractionTests.swift",
+          "sha256": "ec89ebd0c22c7a7731f4dda4ffbdcbc9e3424fa34d87cdb5a5d0d26b70fa71cf"
+        },
+        {
+          "path": "docs/qa/2026-10-23-tree-destination.md",
+          "sha256": "58f68968c94a52c6a2f1af66e29cc700425c7a23ca2c2f5f1fc921880791bd8b"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2TreeDestinationTests.swift",
+          "sha256": "cdffec3cd12e8cc39ad42d03394a362b9cb6d965d399718553eff2517013f75d"
+        },
+        {
+          "path": "Tests/ToughTrialMacUITests/MacGrowthTreeUITests.swift",
+          "sha256": "41d81c2c4e7c37efa02253377dbcf8a748b317c15744e6c2f6eb73eea9ff5199"
+        },
+        {
+          "path": "docs/qa/2026-10-20-growth-tree-visuals.md",
+          "sha256": "0585d88e9c44f46f04ebd9253d8308335f3cd3547cbac431b5d54bad53a8e547"
+        },
+        {
+          "path": "docs/qa/2026-10-20-growth-tree-crown.md",
+          "sha256": "57d98d8e87be63cab8ede5cbc6aa9efd20bd33918469c001ca5d207c357db1e0"
         }
       ],
       "ui": {
         "route": "任务 → 结构",
-        "implementation_status": "23 号原生交互技术验证保留，圆角块审美被用户否定；10/7 已确认 Markmap 彩色线、文字底线、绿色进度小圈的倒树方向，详细设计稿待评审，原生尚未修改",
+        "implementation_status": "分层移入树与未分类收纳已实现；iPhone 两项端到端场景通过，Mac 原生浏览/取消/收纳/新建并移入/撤销已验。Mac XCTest 驱动仍有失败；正式安装包和 TestFlight 未更新，见 2026-10-23 QA。",
         "code": [
+          {
+            "path": "Sources/ToughTrialV2App/V2GrowthTreeWorkspaceView.swift",
+            "symbol": "V2GrowthTreeWorkspaceView"
+          },
+          {
+            "path": "Sources/ToughTrialV2App/V2GrowthTreeCanvas.swift",
+            "symbol": "V2GrowthTreeCanvas"
+          },
+          {
+            "path": "Sources/ToughTrialV2Core/V2GrowthTree.swift",
+            "symbol": "V2GrowthTree"
+          },
+          {
+            "path": "Sources/ToughTrialV2Core/V2GrowthTreeLayout.swift",
+            "symbol": "V2GrowthTreeLayout"
+          },
+          {
+            "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
+            "symbol": "MacTaskWorkspaceView"
+          },
           {
             "path": "Sources/ToughTrialV2App/V2TasksView.swift",
             "symbol": "V2TasksView"
@@ -1003,9 +1553,207 @@
           {
             "path": "Sources/ToughTrialV2Core/V2InvertedTreeLayout.swift",
             "symbol": "V2InvertedTreeLayout.OverviewRoot"
+          },
+          {
+            "path": "outputs/contacts-design-review/growth-tree.mjs",
+            "symbol": "build / reviewScene"
+          },
+          {
+            "path": "outputs/contacts-design-review/growth-tree-themes.mjs",
+            "symbol": "themes / branchPath"
+          },
+          {
+            "path": "outputs/contacts-design-review/growth-visual-compare.mjs",
+            "symbol": "scene"
+          },
+          {
+            "path": "outputs/contacts-design-review/growth-crown-layout.mjs",
+            "symbol": "layoutCrown / crownBranch"
+          },
+          {
+            "path": "outputs/contacts-design-review/growth-crown-render.mjs",
+            "symbol": "renderCrown"
           }
         ],
         "review_pages": [
+          {
+            "id": "growth-native-overview-29-20261020",
+            "image": "outputs/contacts-design-review/assets/growth-native-overview-29-20261020.png",
+            "kind": "simulator",
+            "review_path": "/#growth-native-overview-29-20261020",
+            "provenance": "2026-10-20 · iPhone 13 Pro / iOS26.5 · 1.0（29）Debug · 原生SwiftUI · 合成任务",
+            "verification": "29号手机四项主路径 exec_9a31a523b49d5525fa550e0f 通过；跨树移动 exec_123dd3fa3cd990c6bffeffe3 补验通过。Mac完整矩阵、人工审美和真实双机同步仍开放。见原生QA。"
+          },
+          {
+            "id": "growth-native-completed-29-20261020",
+            "image": "outputs/contacts-design-review/assets/growth-native-completed-29-20261020.png",
+            "kind": "simulator",
+            "review_path": "/#growth-native-completed-29-20261020",
+            "provenance": "2026-10-20 · iPhone 13 Pro / iOS26.5 · 1.0（29）Debug · 原生SwiftUI · 合成任务",
+            "verification": "29号手机四项主路径 exec_9a31a523b49d5525fa550e0f 通过；跨树移动 exec_123dd3fa3cd990c6bffeffe3 补验通过。Mac完整矩阵、人工审美和真实双机同步仍开放。见原生QA。"
+          },
+          {
+            "id": "growth-flow-overview-20261020",
+            "title": "成长树交互 · 生长画布",
+            "image": "outputs/contacts-design-review/assets/growth-flow-overview-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB · 390×844 · 合成任务 · 网页设计原型，非原生截图",
+            "verification": "已确认树形上的交互提案；17节点5层，可拖动缩放。 网页操作范围见本轮QA；交互提案待用户确认，原生未实现。",
+            "review_path": "/#growth-flow-overview-20261020"
+          },
+          {
+            "id": "growth-flow-start-20261020",
+            "title": "成长树交互 · 从六项开始",
+            "image": "outputs/contacts-design-review/assets/growth-flow-start-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB · 390×844 · 合成任务 · 网页设计原型，非原生截图",
+            "verification": "固定示例草案：目标、现状与六项成功标准；缺项禁用，确认后创建0/6示例小树。 网页操作范围见本轮QA；交互提案待用户确认，原生未实现。",
+            "review_path": "/#growth-flow-start-20261020"
+          },
+          {
+            "id": "growth-flow-six-20261020",
+            "title": "成长树交互 · 最初六项",
+            "image": "outputs/contacts-design-review/assets/growth-flow-six-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB · 390×844 · 合成任务 · 网页设计原型，非原生截图",
+            "verification": "六项可编辑、可调整阅读顺序；保留任务身份和已完成状态。 网页操作范围见本轮QA；交互提案待用户确认，原生未实现。",
+            "review_path": "/#growth-flow-six-20261020"
+          },
+          {
+            "id": "growth-flow-detail-20261020",
+            "title": "成长树交互 · 节点与完成",
+            "image": "outputs/contacts-design-review/assets/growth-flow-detail-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB · 390×844 · 合成任务 · 网页设计原型，非原生截图",
+            "verification": "半屏详情，完成/恢复、编辑、拆分、移动与聚焦；完成后可撤销。 网页操作范围见本轮QA；交互提案待用户确认，原生未实现。",
+            "review_path": "/#growth-flow-detail-20261020"
+          },
+          {
+            "id": "growth-flow-child-20261020",
+            "title": "成长树交互 · 继续分叉",
+            "image": "outputs/contacts-design-review/assets/growth-flow-child-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB · 390×844 · 合成任务 · 网页设计原型，非原生截图",
+            "verification": "连续文档输入子任务；标题必填、说明可选，保留原任务身份。 网页操作范围见本轮QA；交互提案待用户确认，原生未实现。",
+            "review_path": "/#growth-flow-child-20261020"
+          },
+          {
+            "id": "growth-flow-parent-20261020",
+            "title": "成长树交互 · 长成大树",
+            "image": "outputs/contacts-design-review/assets/growth-flow-parent-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB · 390×844 · 合成任务 · 网页设计原型，非原生截图",
+            "verification": "增加更大父目标；原树成为分支，完成状态和六项计数保留。 网页操作范围见本轮QA；交互提案待用户确认，原生未实现。",
+            "review_path": "/#growth-flow-parent-20261020"
+          },
+          {
+            "id": "growth-crown-web-20261020",
+            "title": "成长树 · 连续主干与树冠",
+            "image": "outputs/contacts-design-review/assets/growth-crown-web-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB 实际网页截图 · 1280×900 · 合成任务 · 非原生截图",
+            "verification": "17节点5层的爱乐之城子树；多层展开、拖动、缩放与聚焦已实测。2026-10-20 用户确认树形，作为视觉基准；不代表原生实现验收。",
+            "review_path": "/#growth-crown-web-20261020"
+          },
+          {
+            "id": "growth-visual-clear-20261020",
+            "title": "成长树 · A 清透原生",
+            "image": "outputs/contacts-design-review/assets/growth-visual-clear-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB 网页实际截图 · 640×800 · 合成任务 · 非原生截图",
+            "verification": "历史换色候选；用户反馈“不像树”，保留截图及批注。新的树形修订见 growth-crown-web-20261020。",
+            "review_path": "/#growth-visual-clear-20261020"
+          },
+          {
+            "id": "growth-visual-grove-20261020",
+            "title": "成长树 · B 自然青枝",
+            "image": "outputs/contacts-design-review/assets/growth-visual-grove-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB 网页实际截图 · 640×800 · 合成任务 · 非原生截图",
+            "verification": "历史换色候选；用户反馈“不像树”，保留截图及批注。新的树形修订见 growth-crown-web-20261020。",
+            "review_path": "/#growth-visual-grove-20261020"
+          },
+          {
+            "id": "growth-visual-night-20261020",
+            "title": "成长树 · C 夜色微光",
+            "image": "outputs/contacts-design-review/assets/growth-visual-night-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB 网页实际截图 · 640×800 · 合成任务 · 非原生截图",
+            "verification": "历史换色候选；用户反馈“不像树”，保留截图及批注。新的树形修订见 growth-crown-web-20261020。",
+            "review_path": "/#growth-visual-night-20261020"
+          },
+          {
+            "id": "growth-visual-ink-20261020",
+            "title": "成长树 · D 彩墨图谱",
+            "image": "outputs/contacts-design-review/assets/growth-visual-ink-20261020.png",
+            "kind": "web",
+            "provenance": "2026-10-20 · Codex IAB 网页实际截图 · 640×800 · 合成任务 · 非原生截图",
+            "verification": "历史换色候选；用户反馈“不像树”，保留截图及批注。新的树形修订见 growth-crown-web-20261020。",
+            "review_path": "/#growth-visual-ink-20261020"
+          },
+          {
+            "id": "growth-branching-web-20261019",
+            "title": "成长树 · 五层分叉",
+            "image": "outputs/contacts-design-review/assets/growth-branching-web-20261019.png",
+            "kind": "web",
+            "provenance": "2026-10-19 · Codex IAB 网页结构原型实际截图 · 桌面1280×900 · 合成数据 · 非原生截图",
+            "verification": "聚焦爱乐之城子树：五层连续分叉，可返回父分支。拖拽、缩放、展开收起与聚焦已在网页实测；没有修改 App 或任务数据。原型源码：outputs/contacts-design-review/growth-tree.mjs",
+            "review_path": "/#growth-branching-web-20261019"
+          },
+          {
+            "id": "growth-branching-full-web-20261019",
+            "title": "成长树 · 七层全貌",
+            "image": "outputs/contacts-design-review/assets/growth-branching-full-web-20261019.png",
+            "kind": "web",
+            "provenance": "2026-10-19 · Codex IAB 网页结构原型实际截图 · 桌面1280×900 · 合成数据 · 非原生截图",
+            "verification": "玩音乐大树：30个节点、七层分叉，展开全部后的规模全貌。拖拽、缩放、展开收起与聚焦已在网页实测；没有修改 App 或任务数据。原型源码：outputs/contacts-design-review/growth-tree.mjs",
+            "review_path": "/#growth-branching-full-web-20261019"
+          },
+          {
+            "id": "growth-a-native-20261019",
+            "title": "成长树 A · 自然舒展",
+            "image": "outputs/contacts-design-review/assets/growth-a-native-20261019.png",
+            "kind": "native-preview",
+            "provenance": "2026-10-19 · iOS 26.5 SwiftUI ImageRenderer · 430×932 点 @3x · 独立原生设计预览，复用 V2Theme · 合成数据",
+            "verification": "用户未通过：缺少可继续分叉的多层结构。历史稿保留。错落的彩色侧枝，连续主干向上生长；同一组六项任务、完成2项。固定布局候选，业务与深树布局未实现；静态评审图中的 App 控件不可操作。渲染源码：Tools/GrowthTreeReview/GrowthTreeReview.swift",
+            "review_path": "/#growth-a-native-20261019"
+          },
+          {
+            "id": "growth-b-native-20261019",
+            "title": "成长树 B · 对称树冠",
+            "image": "outputs/contacts-design-review/assets/growth-b-native-20261019.png",
+            "kind": "native-preview",
+            "provenance": "2026-10-19 · iOS 26.5 SwiftUI ImageRenderer · 430×932 点 @3x · 独立原生设计预览，复用 V2Theme · 合成数据",
+            "verification": "用户未通过：缺少可继续分叉的多层结构。历史稿保留。双主枝左右展开，六项任务分为三层；同一组六项任务、完成2项。固定布局候选，业务与深树布局未实现；静态评审图中的 App 控件不可操作。渲染源码：Tools/GrowthTreeReview/GrowthTreeReview.swift",
+            "review_path": "/#growth-b-native-20261019"
+          },
+          {
+            "id": "growth-c-native-20261019",
+            "title": "成长树 C · 单侧枝条",
+            "image": "outputs/contacts-design-review/assets/growth-c-native-20261019.png",
+            "kind": "native-preview",
+            "provenance": "2026-10-19 · iOS 26.5 SwiftUI ImageRenderer · 430×932 点 @3x · 独立原生设计预览，复用 V2Theme · 合成数据",
+            "verification": "用户未通过：缺少可继续分叉的多层结构。历史稿保留。侧边主干向上，宽文字区支持完整阅读；同一组六项任务、完成2项。固定布局候选，业务与深树布局未实现；静态评审图中的 App 控件不可操作。渲染源码：Tools/GrowthTreeReview/GrowthTreeReview.swift",
+            "review_path": "/#growth-c-native-20261019"
+          },
+          {
+            "id": "growth-d-native-20261019",
+            "title": "成长树 D · 聚焦生长",
+            "image": "outputs/contacts-design-review/assets/growth-d-native-20261019.png",
+            "kind": "native-preview",
+            "provenance": "2026-10-19 · iOS 26.5 SwiftUI ImageRenderer · 430×932 点 @3x · 独立原生设计预览，复用 V2Theme · 合成数据",
+            "verification": "用户未通过：缺少可继续分叉的多层结构。历史稿保留。紧凑树图，底部展开下一步练习详情；同一组六项任务、完成2项。固定布局候选，业务与深树布局未实现；静态评审图中的 App 控件不可操作。渲染源码：Tools/GrowthTreeReview/GrowthTreeReview.swift",
+            "review_path": "/#growth-d-native-20261019"
+          },
+          {
+            "id": "growth-tree-design-20261019",
+            "title": "成长树 · 六项起步与向上生长",
+            "image": "outputs/contacts-design-review/assets/growth-tree-design-20261019.png",
+            "kind": "design",
+            "provenance": "2026-10-19 · AI 生成概念设计 / 合成示例 · 非原生截图 · 无安装构建号",
+            "verification": "左：六项完整可修改任务，根在下、分支向上；右：未来扩展关系示意。原生尚未修改，图中控件不可操作，颜色及水位为示意。",
+            "review_path": "/#growth-tree-design-20261019"
+          },
           {
             "id": "markmap-topdown-20261007",
             "title": "Markmap 倒树 · 手机设计稿",
@@ -1261,13 +2009,13 @@
         ]
       },
       "delivery": {
-        "assessed_on": "2026-10-06",
+        "assessed_on": "2026-11-18",
         "implementation": "implemented",
-        "technical_verification": "scoped-runtime-and-ui-pass",
+        "technical_verification": "scoped-core-and-native-ui-verification; growth-document-reopen-iphone-simulator-and-mac-ui-pass",
         "human_acceptance": "pending",
         "roadmap_stage": "R1",
         "status_source": "docs/roadmap.md",
-        "open_items": "22 号 Debug 轻树、共用展示根、节点点击 / 展开、聚焦、缩放、多根 / 六层 / 空态和完成 / 恢复 / 撤销已限定验证；人工审美、完整可访问性、真机与分发仍待。"
+        "open_items": "29号已上传待Apple处理；Mac完整操作矩阵、真机手感/可访问性和两台设备联网同步仍需核实；详情见 QA。"
       }
     },
     {
@@ -1296,13 +2044,17 @@
         {
           "source": "docs/qa/2026-09-14-four-task-views.md",
           "expected": "按原验收来源核对；历史截图和设计示意不证明当前安装版一致。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-task-actions.md",
+          "expected": "两端加入今天、日期调整、任务组树、完成停止计时和跨页定位已验证；34 项核心专项、4 项新 UI 与 3 项 UI 回归通过。Mac 31 已安装并核对原数据；iPhone 31 已上传 Apple，处理与真机安装状态未确认，见本轮 QA。全仓仍有一项既有迁移断言失败。"
         }
       ],
       "ontology_refs": [],
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/qa/2026-09-14-four-task-views.md",
@@ -1310,11 +2062,11 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2TaskTimeView.swift",
-          "sha256": "90bbf3488db5b076d78f7a2575936e15ef3c3822758a49608ae39a031da52d51"
+          "sha256": "868112386c1aebe21baad5c4589f423f751c686a611b422cd5d8e659257a28bb"
         },
         {
           "path": "outputs/contacts-design-review/assets/tasks-time-device-20260921.png",
@@ -1323,11 +2075,63 @@
         {
           "path": "outputs/contacts-design-review/assets/tasks-time-native.png",
           "sha256": "814fc9f06a6f3a8c4c7386ba8d52d245c9e15cb8c8319653944ff6dac1b9a3f9"
+        },
+        {
+          "path": "docs/qa/2026-10-21-task-actions.md",
+          "sha256": "f9df8410b3976b7046753ba24ba10ab2b2bc0fdbdc1be25e7a773252febaa59d"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-21-task-actions-and-navigation.md",
+          "sha256": "d4d5b4ff01ab1e9286c399d7e564759a309bd57b1c92bf36a8a18c94b93fcbac"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskActions.swift",
+          "sha256": "9ea1e4018c96f15b8d5e646db8404c915d6b15ecf644e3f6ac44034469245070"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskActionsView.swift",
+          "sha256": "13a298695acbb0ca7e68f8da826463205b6f4f0135962a3bff0f9714117e750c"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskCompletion.swift",
+          "sha256": "e5a1aa797e329fd099d242a8aa25e2373280ce0877e31132a95389cbcab45a72"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GrowthTree.swift",
+          "sha256": "e00f696c468f0a740d04f60e6f8af50b3f995bf28bec38ff90fe2d43111c5020"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TasksView.swift",
+          "sha256": "51d867fd3e41e8033e533d3929308f659fcf0eeb82376c9b02723f486f98183a"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GrowthTreeWorkspaceView.swift",
+          "sha256": "7156b40e17990cf898cac859c270519331719ee90750be346e2ae451dae2acfb"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
+          "sha256": "4febab8e547e354100b052758839c170df9fee8de55edcc1853422cb879606fe"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskOptions.swift",
+          "sha256": "a2f3d71c2cb9f5e770c3f3b298eea4e81277fd296548fd18949cd3879fc0eb16"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2TaskActionTests.swift",
+          "sha256": "b60dd78bd09e437d6c86f49af38ac4efe5d6c8eeb1272150220c9010563ff68e"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2TaskEditorUITests.swift",
+          "sha256": "7eae262ea7778910fb72350f0bcd57b23fe0f9ba6570222117352684ad10af57"
+        },
+        {
+          "path": "Tests/ToughTrialMacUITests/MacTaskInteractionTests.swift",
+          "sha256": "ec89ebd0c22c7a7731f4dda4ffbdcbc9e3424fa34d87cdb5a5d0d26b70fa71cf"
         }
       ],
       "ui": {
         "route": "任务 → 时间",
-        "implementation_status": "已有原生实现；当前安装版逐页验收未完成",
+        "implementation_status": "任务操作与跨页面定位已打通，两端限定交互通过；发布与真机状态见 2026-10-21 QA。",
         "code": [
           {
             "path": "Sources/ToughTrialV2App/V2TaskTimeView.swift",
@@ -1391,13 +2195,17 @@
         {
           "source": "docs/qa/2026-09-14-four-task-views.md",
           "expected": "按原验收来源核对；历史截图和设计示意不证明当前安装版一致。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-task-actions.md",
+          "expected": "两端加入今天、日期调整、任务组树、完成停止计时和跨页定位已验证；34 项核心专项、4 项新 UI 与 3 项 UI 回归通过。Mac 31 已安装并核对原数据；iPhone 31 已上传 Apple，处理与真机安装状态未确认，见本轮 QA。全仓仍有一项既有迁移断言失败。"
         }
       ],
       "ontology_refs": [],
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/qa/2026-09-14-four-task-views.md",
@@ -1405,11 +2213,11 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2TasksView.swift",
-          "sha256": "9293f345675c7607cb53e915aad762440ee0c513952145d2085e039eccb0eeb5"
+          "sha256": "51d867fd3e41e8033e533d3929308f659fcf0eeb82376c9b02723f486f98183a"
         },
         {
           "path": "outputs/contacts-design-review/assets/tasks-fishbone-device-20260921.png",
@@ -1418,11 +2226,63 @@
         {
           "path": "outputs/contacts-design-review/assets/tasks-fishbone-native.png",
           "sha256": "ecd45f0a6a804493382e64be37b0b336acfd5dd033161cbcce0ba50d2c225103"
+        },
+        {
+          "path": "docs/qa/2026-10-21-task-actions.md",
+          "sha256": "f9df8410b3976b7046753ba24ba10ab2b2bc0fdbdc1be25e7a773252febaa59d"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-10-21-task-actions-and-navigation.md",
+          "sha256": "d4d5b4ff01ab1e9286c399d7e564759a309bd57b1c92bf36a8a18c94b93fcbac"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskActions.swift",
+          "sha256": "9ea1e4018c96f15b8d5e646db8404c915d6b15ecf644e3f6ac44034469245070"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskActionsView.swift",
+          "sha256": "13a298695acbb0ca7e68f8da826463205b6f4f0135962a3bff0f9714117e750c"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TaskCompletion.swift",
+          "sha256": "e5a1aa797e329fd099d242a8aa25e2373280ce0877e31132a95389cbcab45a72"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GrowthTree.swift",
+          "sha256": "e00f696c468f0a740d04f60e6f8af50b3f995bf28bec38ff90fe2d43111c5020"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GrowthTreeWorkspaceView.swift",
+          "sha256": "7156b40e17990cf898cac859c270519331719ee90750be346e2ae451dae2acfb"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TaskTimeView.swift",
+          "sha256": "868112386c1aebe21baad5c4589f423f751c686a611b422cd5d8e659257a28bb"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
+          "sha256": "4febab8e547e354100b052758839c170df9fee8de55edcc1853422cb879606fe"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacTaskOptions.swift",
+          "sha256": "a2f3d71c2cb9f5e770c3f3b298eea4e81277fd296548fd18949cd3879fc0eb16"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2TaskActionTests.swift",
+          "sha256": "b60dd78bd09e437d6c86f49af38ac4efe5d6c8eeb1272150220c9010563ff68e"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2TaskEditorUITests.swift",
+          "sha256": "7eae262ea7778910fb72350f0bcd57b23fe0f9ba6570222117352684ad10af57"
+        },
+        {
+          "path": "Tests/ToughTrialMacUITests/MacTaskInteractionTests.swift",
+          "sha256": "ec89ebd0c22c7a7731f4dda4ffbdcbc9e3424fa34d87cdb5a5d0d26b70fa71cf"
         }
       ],
       "ui": {
         "route": "任务 → 鱼骨",
-        "implementation_status": "已有原生实现；当前安装版逐页验收未完成",
+        "implementation_status": "任务操作与跨页面定位已打通，两端限定交互通过；发布与真机状态见 2026-10-21 QA。",
         "code": [
           {
             "path": "Sources/ToughTrialV2App/V2TasksView.swift",
@@ -1502,6 +2362,18 @@
         {
           "source": "docs/qa/2026-09-14-device-feedback-verification.md",
           "expected": "保留真实 MiniMax 联网失败与独立搜索成功的不同范围，继续当前模型验收。"
+        },
+        {
+          "source": "docs/superpowers/specs/2026-09-07-ai-schedule-and-sync-design-zh.md",
+          "expected": "明确请求按原子命令应用并可整次撤销；讨论不授权写入，可选严格模式需确认；取消或切换会话阻断迟到写入。"
+        },
+        {
+          "source": "Tests/ToughTrialV2AppTests/V2AssistantScheduleTests.swift",
+          "expected": "覆盖立即应用/撤销、严格确认、取消、切换会话时阻止迟到写入及持久化待确认状态。"
+        },
+        {
+          "source": "docs/qa/2026-09-07-ai-schedule-sync-progress.md",
+          "expected": "保留历史定向 App/UI 验证范围；不据此宣称当前真模型、所有设备或完整多轮人工验收通过。"
         }
       ],
       "ontology_refs": [
@@ -1510,7 +2382,7 @@
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/qa/2026-09-20-today-queue-native-review.md",
@@ -1518,7 +2390,7 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2AssistantView.swift",
@@ -1539,6 +2411,26 @@
         {
           "path": "docs/qa/2026-09-14-device-feedback-verification.md",
           "sha256": "5127d7201bd774e674f84d3b2460932b342dd157038dd7a4eee7371a3f865591"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-09-07-ai-schedule-and-sync-design-zh.md",
+          "sha256": "88c40847aa134a77d8013a5157ba7e01683c175fd94e92911cabdf68aa953b4e"
+        },
+        {
+          "path": "Tests/ToughTrialV2AppTests/V2AssistantScheduleTests.swift",
+          "sha256": "75ec00825a797aed7a6869f31b6de80e092d001452fe4beec73b502ea179f5ac"
+        },
+        {
+          "path": "docs/qa/2026-09-07-ai-schedule-sync-progress.md",
+          "sha256": "27afb9b355a66a222fef237a1f019030c01d4cce43dc395a8c443783953bf498"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2AssistantSchedule.swift",
+          "sha256": "44cc62c6cd56212caaa5de0c4128a35d2a4f8b03e27d4828a573841f7acffcb7"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleCommands.swift",
+          "sha256": "aff2413154084068fd94adf10c84895f630f68af607f34b3ede38a136b09caa7"
         }
       ],
       "ui": {
@@ -1574,7 +2466,17 @@
         "roadmap_stage": "R1",
         "status_source": "docs/roadmap.md",
         "open_items": "真实多轮和搜索→读取→引用待关闭；9/14 MiniMax 样本失败不能由独立搜索成功替代。"
-      }
+      },
+      "code": [
+        {
+          "path": "Sources/ToughTrialV2App/V2AssistantSchedule.swift",
+          "symbol": "V2AssistantStore.executeSchedule(_:turn:)"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleCommands.swift",
+          "symbol": "V2Engine.applyScheduleProposal(_:requestID:at:calendar:expectedSnapshot:)"
+        }
+      ]
     },
     {
       "id": "ui.recall",
@@ -1614,7 +2516,7 @@
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/qa/2026-09-20-today-queue-native-review.md",
@@ -1622,7 +2524,7 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2RecallView.swift",
@@ -1706,7 +2608,7 @@
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/qa/2026-09-20-today-queue-native-review.md",
@@ -1714,7 +2616,7 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2FinanceView.swift",
@@ -1762,7 +2664,7 @@
     },
     {
       "id": "ui.navigation",
-      "title": "更多插件与底栏",
+      "title": "更多与底栏、商店首发范围",
       "purpose": "关联更多插件与底栏的产品入口、实现定位和现有评审页面；不替代实际验收。",
       "aliases": [
         "更多插件与底栏"
@@ -1772,7 +2674,8 @@
       ],
       "user_path": [
         "更多插件",
-        "在评审站按功能筛选，查看来源、实现与同功能画面。"
+        "在评审站按功能筛选，查看来源、实现与同功能画面。",
+        "冷启动 → 默认今天；隐藏今天时按现有导航回退。"
       ],
       "operations": [
         {
@@ -1783,6 +2686,10 @@
         }
       ],
       "acceptance": [
+        {
+          "source": "docs/qa/2026-10-23-public-release-scope.md",
+          "expected": "Mac 39 安装与限定交互、正式 40 Release 测试和截图按 QA 核对；隐私已发布，正式审核已提交，苹果批准与人工验收待。"
+        },
         {
           "source": "docs/superpowers/specs/2026-09-20-customizable-tabbar-and-more-plugins-design-zh.md",
           "expected": "按原验收来源核对；历史截图和设计示意不证明当前安装版一致。"
@@ -1798,13 +2705,17 @@
         {
           "source": "docs/qa/2026-10-06-milestone.md",
           "expected": "10/6 源码阶段收束，按限定验证和保留的失败历史核对；23 号未分发，手机及服务验收仍开放。"
+        },
+        {
+          "source": "docs/qa/2026-10-23-time-correction-and-health.md",
+          "expected": "按分项执行结果核对；真实 AI 语义和用户真机验收不冒充通过。"
         }
       ],
       "ontology_refs": [],
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/superpowers/specs/2026-09-20-customizable-tabbar-and-more-plugins-design-zh.md",
@@ -1812,7 +2723,7 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2MorePluginsView.swift",
@@ -1836,15 +2747,11 @@
         },
         {
           "path": "Tests/ToughTrialUITests/V2TaskEditorUITests.swift",
-          "sha256": "4ab5a7b40ef0b8ad596f355ecb45cfb95f58fe345f6c82ef99a17833ca13e067"
+          "sha256": "7eae262ea7778910fb72350f0bcd57b23fe0f9ba6570222117352684ad10af57"
         },
         {
           "path": "docs/qa/2026-10-05-phone-ui-refinements.md",
           "sha256": "3de58f03f18cc482a5aef9620fcb6c96954b9a16d7071cd71e58daba99170be0"
-        },
-        {
-          "path": "Sources/ToughTrialV2App/V2RootView.swift",
-          "sha256": "57f3d5a51262cee6d4f9763707bd2b454957bb9877ea36df1a6992fb76d3387c"
         },
         {
           "path": "Tests/ToughTrialUITests/V2TodayQueueUITests.swift",
@@ -1865,6 +2772,26 @@
         {
           "path": "docs/qa/2026-10-06-milestone.md",
           "sha256": "63b4b66e9450106507254a67b5e2933a6b905ba29c23092c3e0c557d09c4a1a5"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2RootView.swift",
+          "sha256": "f341209ccdd912ccd3b762b78d89ce8d9ab41061ffe6375590d492bf4913a9f4"
+        },
+        {
+          "path": "Sources/ToughTrialMacApp/MacAppModel.swift",
+          "sha256": "adb06522da98bcba8d3f92a21ead5db80c0b67b800a4d69793884d4c0362da7e"
+        },
+        {
+          "path": "docs/qa/2026-10-23-time-correction-and-health.md",
+          "sha256": "3cd9ef44f6034959ff7e154be5d6a9b52765547811636a694309fe45c461de38"
+        },
+        {
+          "path": "docs/qa/2026-10-23-build38-release.md",
+          "sha256": "afbcccae1fb2882143b0b50e90e504ee63268648f8528f33c2f7e2ee26c11426"
+        },
+        {
+          "path": "docs/qa/2026-10-23-public-release-scope.md",
+          "sha256": "4a2b937f7ad62ef684d0cb50e3a82c750dd6b908dff16c75541e1bbb58362ee0"
         }
       ],
       "ui": {
@@ -1920,13 +2847,14 @@
         ]
       },
       "delivery": {
-        "assessed_on": "2026-10-06",
+        "assessed_on": "2026-10-24",
         "implementation": "implemented",
         "technical_verification": "scoped-runtime-and-ui-pass",
         "human_acceptance": "pending",
         "roadmap_stage": "R1",
         "status_source": "docs/roadmap.md",
-        "open_items": "21 号 Debug 纸白配色、单条 2–5 项配置路径、真实底栏拖拽与选中反馈通过；旧偏好迁移、重启持久化、编辑列表排序把手、所有组合 / 模块联动及完整可访问性仍待。未分发。"
+        "open_items": "Mac 39 已安装并验证图标资源/签名；限定 Release 入口及 iPhone/iPad 示例流程通过。正式 40 已上传、隐私已发布、截图已上传，2026-10-24 提交后苹果显示 Waiting for Review。正式版隐藏助手和开发中模块；苹果批准、Mac 图标视觉和人工验收待。详见 2026-10-23-public-release-scope QA。",
+        "release": "mac-1.0-39;app-store-1.0-40-waiting-for-review"
       }
     },
     {
@@ -1961,7 +2889,7 @@
       "evidence": [
         {
           "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
+          "sha256": "492506f11327c5a46cdf1ea51979b57e905b4267c484f9ee41d7561b0506ddb0"
         },
         {
           "path": "docs/superpowers/specs/2026-09-20-business-card-contacts-design-zh.md",
@@ -1969,7 +2897,7 @@
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "Sources/ToughTrialV2App/V2OwnProfileView.swift",
@@ -2065,45 +2993,57 @@
     },
     {
       "id": "ui.habits",
-      "title": "重复规划（设计）",
-      "purpose": "关联重复规划（设计）的产品入口、实现定位和现有评审页面；不替代实际验收。",
+      "title": "每日规则",
+      "purpose": "每日规则按日期自动生成统一当日规划，手机与Mac同步；当天完成、今天没做和恢复不影响明天。",
       "aliases": [
-        "重复规划（设计）"
+        "重复规划（设计）",
+        "每日任务",
+        "每天重复",
+        "习惯任务"
       ],
       "preconditions": [
-        "项目源码和本地评审素材可读；图片中的 App 控件不可操作。"
+        "每日规则自 1.0（49）起可用，「今日规划」管理入口需要 1.0（61）或以上；跨端同步需要支持 v5。"
       ],
       "user_path": [
-        "设计入口：今天 / 任务 → 时间",
-        "在评审站按功能筛选，查看来源、实现与同功能画面。"
+        "今天 → 今日规划 → 管理每日任务；当天没有规划也可进入",
+        "任务 → 时间 → 每日规则：新建、编辑、暂停、恢复、结束",
+        "今天：自动生成当日规划 → 完成 / 今天没做 / 恢复；跨日不堆积历史待办"
       ],
       "operations": [
         {
           "kind": "ui",
-          "entry": "设计入口：今天 / 任务 → 时间",
-          "effect": "read-only",
-          "authorization": "仅导航查看；写入任务、记账、分享或上传需按各业务既有授权执行。"
+          "entry": "今天 → 今日规划 → 管理每日任务，或任务 → 时间 → 每日规则",
+          "effect": "write",
+          "authorization": "用户保存规则或修改当天状态时写入；首次同步沿用现有连接确认。"
         }
       ],
       "acceptance": [
         {
           "source": "docs/superpowers/specs/2026-09-20-recurring-rules-daily-instance-design-zh.md",
           "expected": "按原验收来源核对；历史截图和设计示意不证明当前安装版一致。"
+        },
+        {
+          "source": "docs/qa/2026-11-05-daily-rules.md",
+          "expected": "跨日幂等、完成隔离、计时归属、同步并发和迁移；两端实际UI和个人7项规则读回分别记录。"
+        },
+        {
+          "source": "docs/superpowers/specs/2026-11-05-daily-rules.md",
+          "expected": "按每日规则已确认范围核对；每天生成、当日完成隔离、双端v5同步与个人导入。"
+        },
+        {
+          "source": "docs/qa/2026-11-19-today-daily-management.md",
+          "expected": "从空列表和已有规划均可直接打开，能新增、修改、暂停、恢复或结束规则，并返回今日规划。"
         }
       ],
       "ontology_refs": [],
       "evidence": [
-        {
-          "path": "docs/spec.md",
-          "sha256": "90efe4396754071df7de47324d95a7d4e078228db49d6354f4aa650c68c6d766"
-        },
         {
           "path": "docs/superpowers/specs/2026-09-20-recurring-rules-daily-instance-design-zh.md",
           "sha256": "fece0aaaf85645d470c0bbf15407530c4b85329f1d75387294dbd3c1f2647368"
         },
         {
           "path": "ontology/task-workspace.json",
-          "sha256": "9e1fbe32b34e032874af7eaa6110b057b0d761ab2ab760ac0dcbecd44a368bde"
+          "sha256": "85b4857f4a1bc78366c7ddaec57efef83017b257c4788aa95543928fba67bb48"
         },
         {
           "path": "outputs/contacts-design-review/assets/habit-today.svg",
@@ -2140,12 +3080,65 @@
         {
           "path": "outputs/contacts-design-review/assets/habit-calendar.svg",
           "sha256": "a4003f20e2a190621dbd79eb9539d6b37eeaeb9cdbd11f423200b096ca8c0bd6"
+        },
+        {
+          "path": "docs/spec.md",
+          "sha256": "37ec1d635654531f18164e556dc3156dde0bb38825da13bb817c9af60caaa1e1"
+        },
+        {
+          "path": "docs/superpowers/specs/2026-11-05-daily-rules.md",
+          "sha256": "dbd0129133fd4aa39fef0db32d0d308218a1fe7c6b5543c7baa6cc87e6a816f7"
+        },
+        {
+          "path": "docs/qa/2026-11-05-daily-rules.md",
+          "sha256": "3054368714e9d9e27087880dc6f55e6e7b82a2655da9ae3503e10d10807b282d"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2RecurringRule.swift",
+          "sha256": "fc1d7d290e4d6d35902d9514ee56a53dd6aaea98c0df1dd7351ea0eabe7e0417"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2RecurringRulesEngine.swift",
+          "sha256": "d622c94f9c8bb46ffa31b0500d6fceb28fe76b91128e2537ae01755699780a59"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2RecurringRulesView.swift",
+          "sha256": "7f5cf2882d7bd487befac199157e5ed263ef6c9eb87418ef29ccf56bd17176c9"
+        },
+        {
+          "path": "docs/qa/2026-11-19-today-daily-management.md",
+          "sha256": "e31a79b1a675e4fa654b58c0533457c276f19e0828c7e0052049984e14a3d332"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TodayExecutionBoard.swift",
+          "sha256": "39f389598680f1ccd53dcf927861e2b8a464e45e6142e99f10e918212ca44796"
+        },
+        {
+          "path": "Tests/ToughTrialSyncUITests/V2RecurringRulesUITests.swift",
+          "sha256": "2e6e0079d334093f69f7b7f69accfdc8a62783e66d64070eca308cc4b2a09d6d"
         }
       ],
       "ui": {
-        "route": "设计入口：今天 / 任务 → 时间",
-        "implementation_status": "仅设计，原生重复规则未实现",
-        "code": [],
+        "route": "今天 → 今日规划 → 管理每日任务；任务 → 时间 → 每日规则",
+        "implementation_status": "每日规则与 v5 同步自 49 起可用。61 新增今日规划管理入口，手机与 Mac 共用。",
+        "code": [
+          {
+            "path": "Sources/ToughTrialV2App/V2TodayExecutionBoard.swift",
+            "symbol": "V2TodayExecutionBoard"
+          },
+          {
+            "path": "Sources/ToughTrialV2App/V2RecurringRulesView.swift",
+            "symbol": "V2RecurringRulesView"
+          },
+          {
+            "path": "Sources/ToughTrialV2Core/V2RecurringRulesEngine.swift",
+            "symbol": "V2Engine.ensureDailyPlanItems(at:)"
+          },
+          {
+            "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
+            "symbol": "MacTaskWorkspaceView"
+          }
+        ],
         "review_pages": [
           {
             "id": "habit-today",
@@ -2153,7 +3146,7 @@
             "image": "outputs/contacts-design-review/assets/habit-today.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-today"
           },
           {
@@ -2162,7 +3155,7 @@
             "image": "outputs/contacts-design-review/assets/habit-rules.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-rules"
           },
           {
@@ -2171,7 +3164,7 @@
             "image": "outputs/contacts-design-review/assets/habit-edit.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-edit"
           },
           {
@@ -2180,7 +3173,7 @@
             "image": "outputs/contacts-design-review/assets/habit-actual.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-actual"
           },
           {
@@ -2189,7 +3182,7 @@
             "image": "outputs/contacts-design-review/assets/habit-transit.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-transit"
           },
           {
@@ -2198,7 +3191,7 @@
             "image": "outputs/contacts-design-review/assets/habit-reading.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-reading"
           },
           {
@@ -2207,7 +3200,7 @@
             "image": "outputs/contacts-design-review/assets/habit-result.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-result"
           },
           {
@@ -2216,7 +3209,7 @@
             "image": "outputs/contacts-design-review/assets/habit-generation.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-generation"
           },
           {
@@ -2225,19 +3218,19 @@
             "image": "outputs/contacts-design-review/assets/habit-calendar.svg",
             "kind": "design",
             "provenance": "静态设计示意 · 非安装包产物",
-            "verification": "设计参考；不构成原生验收。对应功能仍未实现。",
+            "verification": "历史设计参考；当前每天重复的实际验收见2026-11-05记录，其余扩展不在本轮范围内。",
             "review_path": "/#habit-calendar"
           }
         ]
       },
       "delivery": {
-        "assessed_on": "2026-10-02",
-        "implementation": "design-only",
-        "technical_verification": "not-assessed",
+        "assessed_on": "2026-11-19",
+        "implementation": "implemented",
+        "technical_verification": "passed",
         "human_acceptance": "pending",
         "roadmap_stage": "R2",
-        "status_source": "docs/roadmap.md",
-        "open_items": "生成器、当日实例扩展、comment/实际值/记账事务及跨日验收全部待实现。"
+        "status_source": "docs/qa/2026-11-19-today-daily-management.md",
+        "open_items": "61 已在本机 Mac 和内部 TestFlight 交付，等待真机试用；Mac mini 待恢复连接。"
       }
     },
     {
@@ -2494,31 +3487,64 @@
     {
       "id": "data.schedule-sync",
       "title": "任务与日程 GitHub 同步",
-      "purpose": "限定既有 Markdown 协议；不包含账单、笔记、附件和助手资料的全域同步。",
+      "purpose": "任务与日程使用现有 schedule.md / GitHub 协议；默认自动发现已有日程并在首次连接时明确保留两端任务。Capture 原文、修订、原始附件与导入回执由独立的 data.capture-sync 协议同步；账本、派生整理结果、助手资料与凭据不由这两个同步协议复制。",
       "aliases": [
         "GitHub同步",
         "日程同步",
-        "手机Mac同步"
+        "手机Mac同步",
+        "GitHub网页授权",
+        "选择同步仓库",
+        "创建私有同步库",
+        "同步状态",
+        "立即同步",
+        "同步结果"
       ],
       "preconditions": [
-        "本项目来源可读；本次只核对实现/设计与历史证据，不访问个人业务数据或运行外部服务。"
+        "网页授权恢复或用户主动授权；发现只读，不扩大既有 OAuth 权限。连接、合并和创建私有同步空间需明确操作。"
       ],
       "user_path": [
-        "设置 → GitHub 日程同步；Mac → 设置",
-        "对照现有来源与 roadmap 的范围及验收缺口。"
+        "同步状态 → GitHub 同步 → 开启同步并网页授权 → 自动查找已有日程",
+        "唯一日程直接简洁确认；多份明确选择；点击保留并连接，真实冲突再选择",
+        "同步成功 → 查看任务 / 查看已完成；高级设置可指定仓库、分支与路径"
       ],
       "operations": [
         {
           "kind": "ui",
-          "entry": "设置 → GitHub 日程同步；Mac → 设置",
+          "entry": "同步设置 → 开启同步 / 高级设置",
           "effect": "read-only",
-          "authorization": "当前仅导航/来源核对；业务写入、分享或上传仍遵循原授权，设计入口不代表功能已实现。"
+          "authorization": "查找、预览和切换页面不修改任务或同步绑定。"
+        },
+        {
+          "kind": "ui",
+          "entry": "保留并连接 / 确认合并 / 准备我的同步空间",
+          "effect": "write",
+          "authorization": "用户明确点击才保存绑定、保留两端合并或创建专用私有库；真实冲突仍需逐项选择。"
         }
       ],
       "acceptance": [
         {
           "source": "docs/qa/2026-09-07-phone-schedule-sync.md",
           "expected": "按该来源的限定范围区分实现、历史技术结果和当前人工验收；不由源码或截图推断运行通过。"
+        },
+        {
+          "source": "docs/qa/2026-10-14-github-onboarding.md",
+          "expected": "真实 OAuth 授权、私有 QA 仓库创建/选择、独立 Mac 数据目录手动同步往返通过；Mac 26 已安装，iOS 26 已上传。手机及 Apple 处理状态待确认，首次真实同步异常根因仍开放。"
+        },
+        {
+          "source": "docs/qa/2026-10-14-github-first-merge.md",
+          "expected": "手机初始化、已有本机任务首次合并预览、明确冲突选择、备份与重试；限定 Core 和 Mac 原生实测通过，iPhone 交互待验收。Mac 27 已安装，分发状态见 QA。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-sync-status.md",
+          "expected": "主界面状态、手动同步、成功数量、失败重试、冲突跳转和关闭重开；32 项 Core/凭据/合并及两端 9 项 UI 测试通过。真实远端和 TestFlight 真机边界见 QA。"
+        },
+        {
+          "source": "docs/qa/2026-11-03-github-sync-flow.md",
+          "expected": "Core49、Mac独立QA模型30及iOS默认交互限定验证；个人真实授权/双端往返及最终安装状态另记，不用源码推断真人验收。"
+        },
+        {
+          "source": "docs/qa/2026-11-18-capture-sync.md",
+          "expected": "共用“立即同步”可分别更新任务/日程与 Capture 的成功时间；Capture 的三端原文/附件一致性不能代替任务/日程双端内容读写验收。"
         }
       ],
       "ontology_refs": [],
@@ -2541,7 +3567,7 @@
         },
         {
           "path": "Sources/ToughTrialV2Core/V2ScheduleSync.swift",
-          "sha256": "8df78f0efcdc26f4a9ae267caac1176421f1ab05ad7860d8aefc6d1c7e89f07f"
+          "sha256": "7a18cec7f37482b5939467ac31e2ba3fdc9692a93dcbd206e094babbf9b58d6f"
         },
         {
           "path": "Sources/ToughTrialV2Core/V2ScheduleMarkdown.swift",
@@ -2550,6 +3576,78 @@
         {
           "path": "Sources/ToughTrialV2Core/V2GitHubScheduleClient.swift",
           "sha256": "0fc83443098036f77d15b74458708d2803534bd83ab471594d61eee69aaad04c"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GitHubConnectionClient.swift",
+          "sha256": "8bf7813460b38b2bdd8d53a3408d947afd66972951ef7c8885f296759067955c"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GitHubConnectionModel.swift",
+          "sha256": "b25c8500143f8069158ecde929c2d1af7ffb9e787b32b67c459c2ecea6a03519"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2ScheduleGitHubView.swift",
+          "sha256": "a752424808f326fda188f83ddd098696eb076fb24c4769c432c6005497d6012c"
+        },
+        {
+          "path": "Tests/ToughTrialScheduleLiveTests/V2GitHubConnectionTests.swift",
+          "sha256": "45c1282f1cab653d328a190d8c105cbfbb0c486495c758ee449e6ac58b6972d6"
+        },
+        {
+          "path": "docs/qa/2026-10-14-github-onboarding.md",
+          "sha256": "b2d5b70da49e65a5d88b911a71255d10aa7c7f9867f37074f34a0287acbe06db"
+        },
+        {
+          "path": "Tests/ToughTrialScheduleLiveTests/V2GitHubOnboardingLiveTests.swift",
+          "sha256": "82ffa120208757c485aeb78fd886bf55383c532735287c50c1951290c02dc154"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleInitialMerge.swift",
+          "sha256": "50035738e9a0d711e230a1c68d97c856e613b28b77fbe4cf7bf171ab75e159a5"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2ScheduleAutomaticSync.swift",
+          "sha256": "9909bae2bc191d911d1acb1d9f26d9e4269a3bde74230a234dd951dd504103e7"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2ScheduleFilesView.swift",
+          "sha256": "51d02675305dbd2e46f41af595cd4e236044bcfbe2e952663d6cc6eadbd54d26"
+        },
+        {
+          "path": "Tests/ToughTrialScheduleLiveTests/V2ScheduleInitialMergeTests.swift",
+          "sha256": "2ab6c9e838bff5a42573dd137041b96046acfa2da1bcf3891376967d2ce5bf43"
+        },
+        {
+          "path": "docs/qa/2026-10-14-github-first-merge.md",
+          "sha256": "6c4dde8f0e90256450cf6fc95d5517e2e10753f2c3d4fad4ac4667fca8727ff9"
+        },
+        {
+          "path": "docs/qa/2026-10-21-sync-status.md",
+          "sha256": "2ab43d63231d7e27006fb91459e233e142f414434fa678092c10a45c3f3b478e"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleSyncReport.swift",
+          "sha256": "bddcc4f507b10a7735aa03f4526f3dea5bd6c82a178545ddab5d16f381105115"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2SyncStatusView.swift",
+          "sha256": "289423bd909d19e017a9cfa0abc2c0581140f13bf1eb167efbe5cc12d8ad8c27"
+        },
+        {
+          "path": "Tests/ToughTrialScheduleLiveTests/V2ScheduleSyncStatusTests.swift",
+          "sha256": "37ed45e3327306a567670fe7436a2b9e0af0ac801a13851e934cefd0d9d544f7"
+        },
+        {
+          "path": "Tests/ToughTrialSyncUITests/V2SyncStatusUITests.swift",
+          "sha256": "fba24dd3aca6f8c297f8db0f21aad0778edf89a2926f1bf887b238aab1c66b01"
+        },
+        {
+          "path": "docs/qa/2026-11-03-github-sync-flow.md",
+          "sha256": "0cce5927606f003f066d1476cada8770841709936f043bd8bbc2e5389d1aa55f"
+        },
+        {
+          "path": "docs/qa/2026-11-18-capture-sync.md",
+          "sha256": "d3272b0fb0d5e776b5f93c428bfd92411a86aa239a6bbfb7c1911c29b3434299"
         }
       ],
       "code": [
@@ -2564,17 +3662,173 @@
         {
           "path": "Sources/ToughTrialV2Core/V2GitHubScheduleClient.swift",
           "symbol": "V2GitHubScheduleClient"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GitHubConnectionClient.swift",
+          "symbol": "V2GitHubConnectionClient"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GitHubConnectionModel.swift",
+          "symbol": "V2GitHubConnectionModel"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2ScheduleGitHubView.swift",
+          "symbol": "V2ScheduleGitHubView"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleInitialMerge.swift",
+          "symbol": "V2ScheduleInitialMerge"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GitHubScheduleDiscovery.swift",
+          "symbol": "V2GitHubScheduleDiscoveryClient"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GitHubSimpleSetup.swift",
+          "symbol": "V2GitHubSimpleSetupModel"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GitHubSyncFlowModel.swift",
+          "symbol": "V2GitHubSyncFlowModel"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GitHubSyncFlowView.swift",
+          "symbol": "V2GitHubSyncFlowView"
         }
       ],
       "delivery": {
-        "assessed_on": "2026-10-02",
+        "assessed_on": "2026-11-18",
         "implementation": "implemented",
-        "technical_verification": "historical-scoped-pass",
+        "technical_verification": "scoped-pass",
         "human_acceptance": "pending",
         "roadmap_stage": "R5",
         "status_source": "docs/roadmap.md",
-        "open_items": "9/7 真机 Engine + 独立 Mac 脚本真实往返通过；当前正常 iPhone 与原生 Mac UI 的同步/进程重启仍待验收。"
+        "open_items": "任务/日程的个人设备端到端读写、冲突/重试与重启验收仍开放；11/03 原生连接流程及 11/18 Mac 56 统一同步状态更新有各自边界，不证明 iPhone 56 启动后的任务内容一致。Capture 同步另见 data.capture-sync。"
       }
+    },
+    {
+      "id": "data.capture-sync",
+      "title": "随手记原文与附件 GitHub 独立同步",
+      "purpose": "沿用私有 GitHub 数据仓库，以 capture-sync-v1 同步 Capture 原文修订、被引用原始附件及导入回执；与任务/日程 schedule.md 协议分离。账本、派生笔记、AI 整理/业务副作用、助手数据和凭据不进入此协议。",
+      "aliases": [
+        "随手记同步",
+        "Capture 同步",
+        "原文与附件同步",
+        "来源修订同步",
+        "导入来源同步"
+      ],
+      "preconditions": [
+        "用户明确开启此数据域；使用可写私有 GitHub 仓库和对应分支；首次启用先保留本机保护副本。"
+      ],
+      "user_path": [
+        "同步面板 → 随手记 → 开启同步 / 暂停 / 立即同步",
+        "查看待同步、错误与正文冲突；选择冲突版本后保留双方历史",
+        "随手记 → 阅读远端原文及附件；派生整理结果仍留在原设备"
+      ],
+      "operations": [
+        {
+          "kind": "ui",
+          "entry": "同步面板 → 随手记同步",
+          "effect": "write",
+          "authorization": "用户明确开启/暂停或立即同步；远端冲突只按用户选择创建新修订，不重放整理或账本副作用。"
+        }
+      ],
+      "acceptance": [
+        {
+          "source": "docs/superpowers/specs/2026-11-18-capture-sync-design-zh.md",
+          "expected": "核对独立版本协议、原文/导入回执/附件闭包、SHA 校验、CAS、原子应用、并发双方保留与不重放派生副作用。"
+        },
+        {
+          "source": "docs/qa/2026-11-18-capture-sync.md",
+          "expected": "Capture 287 项通过、1 项设备样本跳过；iOS 应用层与实际界面 11/11；Mac/Mac mini 已安装且三端原文/附件读回一致。iPhone 56 安装后启动被锁屏阻断，仍是未关闭的人工条件。"
+        },
+        {
+          "source": "Tests/ToughTrialCaptureTests/V2CaptureSyncTests.swift",
+          "expected": "覆盖并发修订、身份/修订去重、冲突不覆盖新编辑、未知 schema/缺失附件拒绝及编码往返。"
+        },
+        {
+          "source": "Tests/ToughTrialV2AppTests/V2CaptureSynchronizationTests.swift",
+          "expected": "覆盖来源创建/修订发布、资产缺失时保留本机状态及重试。"
+        },
+        {
+          "source": "Tests/ToughTrialSyncUITests/V2CaptureSyncUITests.swift",
+          "expected": "覆盖启用后接收原文、暂停时仍可读、冲突取消/选择与面板交互；不将 iPhone 锁屏后的启动状态计作通过。"
+        }
+      ],
+      "ontology_refs": [],
+      "code": [
+        {
+          "path": "Sources/ToughTrialV2Core/V2CaptureSync.swift",
+          "symbol": "V2CaptureSyncDocument / V2Engine.setCaptureSyncEnabled(_:location:)"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GitHubCaptureClient.swift",
+          "symbol": "V2GitHubCaptureClient"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2CaptureAssetStore.swift",
+          "symbol": "V2CaptureAssetStore"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2CaptureSynchronization.swift",
+          "symbol": "synchronizeConfiguredCapture() / synchronizeCapture(using:expectedEpoch:)"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2CaptureSyncView.swift",
+          "symbol": "V2CaptureSyncSection"
+        }
+      ],
+      "delivery": {
+        "assessed_on": "2026-11-18",
+        "implementation": "implemented",
+        "technical_verification": "scoped-pass",
+        "human_acceptance": "pending",
+        "roadmap_stage": "R5",
+        "status_source": "docs/qa/2026-11-18-capture-sync.md",
+        "open_items": "Mac 与 Mac mini 安装和原文/附件读回通过；iPhone 56 已安装但更新后启动被系统锁屏阻断，等待解锁后启动检查。该协议不包含账本、派生结果或全量备份。"
+      },
+      "evidence": [
+        {
+          "path": "docs/superpowers/specs/2026-11-18-capture-sync-design-zh.md",
+          "sha256": "c3dc2f51f71b2be93903d11ab334f020a4974e503f24463345febdfe721fe533"
+        },
+        {
+          "path": "docs/qa/2026-11-18-capture-sync.md",
+          "sha256": "d3272b0fb0d5e776b5f93c428bfd92411a86aa239a6bbfb7c1911c29b3434299"
+        },
+        {
+          "path": "Tests/ToughTrialCaptureTests/V2CaptureSyncTests.swift",
+          "sha256": "0ebe35a53d02d207abce03fcaeac43173ce14a87e613f77b0bfd2d4566d659ca"
+        },
+        {
+          "path": "Tests/ToughTrialV2AppTests/V2CaptureSynchronizationTests.swift",
+          "sha256": "ba2fb4e49ee6d10a8340e205a8e728fdfa481986c83b25e1a38b03cc46b6bb7e"
+        },
+        {
+          "path": "Tests/ToughTrialSyncUITests/V2CaptureSyncUITests.swift",
+          "sha256": "4883e5afe0c79c7b9b34710ba847a3a4be318bcac64fc23472a174ee5d235c6e"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2CaptureSync.swift",
+          "sha256": "ce2fa0e35cefea36dd68bee233e6c595743584a8fabcbfbb73a7524dfd6d97a8"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2GitHubCaptureClient.swift",
+          "sha256": "b9e5f9f86f8c96b21ebd6c96e39dc4ce4c0878317efb2d1859b0d13e0988120f"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2CaptureAssetStore.swift",
+          "sha256": "e2a0328c036bd72b051263f5d4672a50fa04dbcb77990a757015b666ca754988"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2CaptureSynchronization.swift",
+          "sha256": "191c3c93ded71675c57a67935c0bf81ba805111a092eaadc4417afc21116687a"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2CaptureSyncView.swift",
+          "sha256": "a0d2dfa23a49cc4ed87a9b77c78172c9cc0b5cff1bfa6845a018ead66dcbc4c8"
+        }
+      ]
     },
     {
       "id": "data.full-backup",
@@ -3112,6 +4366,619 @@
         "roadmap_stage": "R1",
         "status_source": "docs/roadmap.md",
         "open_items": "9/10 核心/模拟器及限定真机有证据；当前生命周期/副作用待复验，新增领域同步和脚本市场未实现。"
+      }
+    },
+    {
+      "id": "assistant.transcription.read",
+      "title": "助手查阅本机转录",
+      "purpose": "在助手会话中按需查找最近音视频转录、读取已保存逐字稿和处理进展，不把聊天听写冒充转录库内容。",
+      "aliases": [
+        "最新转录",
+        "助手联动",
+        "智能中枢",
+        "读取录音内容"
+      ],
+      "preconditions": [
+        "本机转录模块已启用；AI 服务已配置。另一设备未导入的转录不在当前日程同步范围内。"
+      ],
+      "user_path": [
+        "转录页导入音视频并保存文字。",
+        "助手中询问最近转录或指定记录内容；按需查询后回答来源和实际状态。"
+      ],
+      "operations": [
+        {
+          "kind": "ui",
+          "entry": "助手 → 输入问题 → 发送",
+          "effect": "read-only",
+          "authorization": "用户提问授权读取问题所需的本机文字；不上传媒体，不修改转录或任务；沿用当前配置的 AI 服务。"
+        }
+      ],
+      "acceptance": [
+        {
+          "source": "docs/superpowers/specs/2026-10-21-assistant-transcription-context.md",
+          "expected": "读取每次最新已保存状态，区分部分稿、空库、读取失败和停用，保持本机范围。"
+        },
+        {
+          "source": "docs/qa/2026-10-21-assistant-transcription-context.md",
+          "expected": "以定向测试、宿主调用和两端目录验收结果为准；真实模型选择与安装版本独立说明。"
+        }
+      ],
+      "ontology_refs": [],
+      "evidence": [
+        {
+          "path": "docs/superpowers/specs/2026-10-21-assistant-transcription-context.md",
+          "sha256": "2b3ff86031b599e41db9719ffa09343c4338f713883e588fb1c7450142021806"
+        },
+        {
+          "path": "docs/qa/2026-10-21-assistant-transcription-context.md",
+          "sha256": "34ccbc2a9a0c9b8e4d532f9456efc6044b924e4e021425b63d378d7212843e47"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2TranscriptionAssistant.swift",
+          "sha256": "f9354b91f36b5a9fcb5745721536c1d593a234a2b749f5b227199ca382354216"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2AppStoreDynamicTools.swift",
+          "sha256": "1a11e58b5a08a5692a63a141862f59df7da3eeca030f653854b300252ffcf75e"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2TranscriptionStore.swift",
+          "sha256": "5baea22f949624590d855c60d1a90de8ddb5ce847edf34f7832cea31eb3adb2b"
+        },
+        {
+          "path": "Tests/ToughTrialV2AppTests/V2TranscriptionAssistantTests.swift",
+          "sha256": "13851aa4e955a576c474b7c213c97b9a005c394565ac806a7d844ca203a1f72b"
+        },
+        {
+          "path": "Tests/ToughTrialCaptureTests/V2TranscriptionAssistantProjectionTests.swift",
+          "sha256": "6ccaf69aa21ba3cc640dfb7ecc5385f378a06cf2ca2d2800a83b0764fca33e91"
+        }
+      ],
+      "delivery": {
+        "assessed_on": "2026-10-21",
+        "implementation": "implemented",
+        "technical_verification": "scoped-ios-mac-core-pass",
+        "human_acceptance": "pending",
+        "open_items": "真实模型主动检索与手机安装版体验待验收；正式 Mac 和 TestFlight 未更新；随手记原文、账单明细和成长树进展读取仍需分别补齐。"
+      }
+    },
+    {
+      "id": "execution.single-active",
+      "title": "单任务计时",
+      "purpose": "A→B同一时间原子切换；重复开始幂等；失败回滚；暂停完成不接续；历史及离线冲突可见。",
+      "aliases": [
+        "单任务计时"
+      ],
+      "status": "implemented",
+      "preconditions": [
+        "Mac 1.0 (36) 已安装；TestFlight 1.0 (36) 已处理完成并加入个人测试组。与 Build 35 功能源码相同；完整人工验收仍待进行。"
+      ],
+      "user_path": [
+        "今天/任务/成长树/Zen → 开始或继续；旧多计时冲突在今天页选择继续项或全部暂停。"
+      ],
+      "operations": [
+        {
+          "kind": "ui",
+          "entry": "今天/任务/成长树/Zen → 开始或继续；旧多计时冲突在今天页选择继续项或全部暂停。",
+          "effect": "write",
+          "authorization": "用户已授权实施；仅操作指定任务。新标签建议经确认后创建，时间投入只读。"
+        }
+      ],
+      "acceptance": [
+        {
+          "source": "docs/superpowers/specs/2026-10-22-activity-tags-and-direction-tree-design.md",
+          "expected": "A→B同一时间原子切换；重复开始幂等；失败回滚；暂停完成不接续；历史及离线冲突可见。"
+        },
+        {
+          "source": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "expected": "核对已运行的领域和原生交互证据；未覆盖、失败或终态缺失不计通过；人工验收和发布分别追踪。"
+        },
+        {
+          "source": "docs/qa/2026-10-22-build35-release.md",
+          "expected": "Mac 安装启动与 TestFlight 上传、处理、内部组可安装分别核验；保留失败与未闭合记录，不视为人工验收。"
+        }
+      ],
+      "ontology_refs": [],
+      "evidence": [
+        {
+          "path": "docs/superpowers/specs/2026-10-22-activity-tags-and-direction-tree-design.md",
+          "sha256": "2507b378d1c7b23cf62e996e8e0e2962fa453317981c991733bcf2fc164b3746"
+        },
+        {
+          "path": "docs/superpowers/plans/2026-10-22-activity-tags-and-direction-tree.md",
+          "sha256": "05a053eed1540c1e0ed2359ab39361a39ada5cc430414497a425f4fef58984ea"
+        },
+        {
+          "path": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "sha256": "3bc1a0bfd2eb0d2ebb72c477e585026d1c4f980ff9e8301d47090392eaff9aa9"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2Engine.swift",
+          "sha256": "fa06ccc492c4fb740c0d95c68471571be1278ec285e6a20c56984e63423f1dbe"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2AppStore.swift",
+          "sha256": "372445702427c6bcacafc07d3307befae0621cd1296b610a4512ff7b6dc55fe1"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2RunningConflictCard.swift",
+          "sha256": "932532a29e55638673f2246953c11391145a573f1d14c132e592737c25dcbc2a"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2SingleExecutionTests.swift",
+          "sha256": "4d58cfb98163d66e3754add7593ed7677fd0c1f88c9d04cf3d78a1ec8b8a8e76"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2TodayQueueUITests.swift",
+          "sha256": "3d0e33016551ebece7e34a4d00844a2754ec54674073d744f0175a964eb67b34"
+        },
+        {
+          "path": "docs/qa/2026-10-22-build35-release.md",
+          "sha256": "2d0c4f5aaeb00eb890b1644ecfcbee5b01634b210a9bee4982486404b83abfa6"
+        },
+        {
+          "path": "docs/qa/2026-10-22-build36-locked-test.md",
+          "sha256": "86abb7cb498e51a3eea5e06a748c0f40d1db452ee6500f1e85090fee7794b5c6"
+        }
+      ],
+      "delivery": {
+        "assessed_on": "2026-10-22",
+        "implementation": "implemented",
+        "technical_verification": "scoped-core-and-native-pass-with-open-ui-items",
+        "human_acceptance": "pending",
+        "release": "mac36-installed-testflight36-internal-testing",
+        "open_items": "单设备普通开始/继续按单任务规则切换；离线跨设备重叠仍需显式协调，不是并行计时功能，也不代表跨设备实时锁。真机交互仍按原 QA 跟踪。",
+        "execution_refs": [
+          "exec_3d964ede568251b43e59ecf7",
+          "exec_0ac9a6078bc146ada83384d1",
+          "exec_7dab315013d7d168b18beff7",
+          "exec_7e2809d674af7b084c06213e",
+          "exec_aebf831ed318735b1889fb7f",
+          "exec_f566f48735b08a6422493cc6",
+          "exec_3ecd3f6e673e2082c0c0049a",
+          "exec_34e7dc7d3e287ad2a3e155a6",
+          "exec_8058c3074e8f2bcdf6dd6c7b",
+          "exec_556c73c9588d7b3c01d41d4c",
+          "exec_c665fa0672371005e39b06c4"
+        ],
+        "unresolved_execution": "exec_fa1c838b3cf7abd6a8be4c2d",
+        "retest_note": "四项 UI 测试实际通过；原运行保留 request.py 来源变化告警，独立结果和 377 文件哈希核对通过。旧未闭合执行保留。",
+        "locked_release_verified": true
+      },
+      "code": [
+        {
+          "path": "Sources/ToughTrialV2Core/V2Engine.swift",
+          "symbol": "V2Engine.startExecution(taskID:title:source:at:createdFromPlanItemID:)"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2SingleExecutionTests.swift",
+          "symbol": "V2SingleExecutionTests"
+        },
+        {
+          "path": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "symbol": "单任务切换与旧重叠段冲突验收"
+        }
+      ]
+    },
+    {
+      "id": "tasks.activity-tags",
+      "title": "AI 活动标签",
+      "purpose": "15 初始标签（含健康），旧未分类任务后台补标，新建异步分类、暂停和恢复；手动分类与清空保护，新标签建议确认后创建。",
+      "aliases": [
+        "AI 活动标签"
+      ],
+      "status": "implemented",
+      "preconditions": [
+        "Mac 1.0 (36) 已安装；TestFlight 1.0 (36) 已处理完成并加入个人测试组。与 Build 35 功能源码相同；完整人工验收仍待进行。"
+      ],
+      "user_path": [
+        "任务 → 列表 → 标签管理 → 全部重新分类或管理目录。",
+        "任务详情 → 活动标签 → 选择已有标签，或处理 AI 的新增建议。",
+        "成长树 → 节点详情 → 活动标签与队列状态；AI 设置恢复后自动继续。"
+      ],
+      "operations": [
+        {
+          "kind": "ui",
+          "entry": "任务 → 列表 → 标签管理 → 全部重新分类或管理目录。",
+          "effect": "write",
+          "authorization": "用户已授权实施；仅操作指定任务。新标签建议经确认后创建，时间投入只读。"
+        }
+      ],
+      "acceptance": [
+        {
+          "source": "docs/superpowers/specs/2026-10-22-activity-tags-and-direction-tree-design.md",
+          "expected": "14初始标签，全部任务补标，新建异步分类，新标签需确认，手动保护、撤销与双端同步。"
+        },
+        {
+          "source": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "expected": "核对已运行的领域和原生交互证据；未覆盖、失败或终态缺失不计通过；人工验收和发布分别追踪。"
+        },
+        {
+          "source": "docs/qa/2026-10-22-build35-release.md",
+          "expected": "Mac 安装启动与 TestFlight 上传、处理、内部组可安装分别核验；保留失败与未闭合记录，不视为人工验收。"
+        },
+        {
+          "source": "docs/qa/2026-10-23-time-correction-and-health.md",
+          "expected": "按分项执行结果核对；真实 AI 语义和用户真机验收不冒充通过。"
+        }
+      ],
+      "ontology_refs": [],
+      "evidence": [
+        {
+          "path": "docs/superpowers/specs/2026-10-22-activity-tags-and-direction-tree-design.md",
+          "sha256": "2507b378d1c7b23cf62e996e8e0e2962fa453317981c991733bcf2fc164b3746"
+        },
+        {
+          "path": "docs/superpowers/plans/2026-10-22-activity-tags-and-direction-tree.md",
+          "sha256": "05a053eed1540c1e0ed2359ab39361a39ada5cc430414497a425f4fef58984ea"
+        },
+        {
+          "path": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "sha256": "3bc1a0bfd2eb0d2ebb72c477e585026d1c4f980ff9e8301d47090392eaff9aa9"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2EngineModels.swift",
+          "sha256": "8fd8652876f5cf89688a529638883c5fbf6c99115cc98b3952da64acd10ea495"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleMarkdown.swift",
+          "sha256": "75fcd7c85dbad1beac9548ab2a3ea96437c6b7dc9b8a1fa976b7d4f8d9cc30bc"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleMerge.swift",
+          "sha256": "9df769e67dbcfa7536c8ae411016cd235aaee627464aec7592ca0a777546c8cd"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleConflictResolution.swift",
+          "sha256": "fca59f6b9435187a2e38cae3732459376fedbfbdea80d696fb60a1052f5211a6"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ScheduleDocumentState.swift",
+          "sha256": "a04112790742d685d0777d259a3e24c6a52e1ac88be25954ab31af8456963334"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2ActivityTagSyncMigrationTests.swift",
+          "sha256": "90b44c976ecf16ef5b482a265a9c688282d46e1b3574ba86b8fc3e3bd7cf554f"
+        },
+        {
+          "path": "Tests/ToughTrialMacUITests/MacActivityTagsUITests.swift",
+          "sha256": "669c3b925ee50f205879e45ac54139cfef48ffeae49334bac030683d9ccbcfa6"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2TaskEditorUITests.swift",
+          "sha256": "7eae262ea7778910fb72350f0bcd57b23fe0f9ba6570222117352684ad10af57"
+        },
+        {
+          "path": "docs/qa/2026-10-22-build35-release.md",
+          "sha256": "2d0c4f5aaeb00eb890b1644ecfcbee5b01634b210a9bee4982486404b83abfa6"
+        },
+        {
+          "path": "docs/qa/2026-10-22-build36-locked-test.md",
+          "sha256": "86abb7cb498e51a3eea5e06a748c0f40d1db452ee6500f1e85090fee7794b5c6"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ActivityTags.swift",
+          "sha256": "15938c2a0bea76d2ff34f92c7aef0f3ce545d652ba5223f64a907366a65d66c1"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ActivityTagClient.swift",
+          "sha256": "fbea86b74e6dad4cfd0ff3752ca6f5256e111fac46501f1e905ef436527cf4c3"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2ActivityClassificationModel.swift",
+          "sha256": "064308d7fb063d55008d7b1807528a3cda744ccc7a8fa5ac780087a8bc4236bb"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2ActivityTagViews.swift",
+          "sha256": "51081ccef793a451bc1389e72af739ad541f513f724df34d1ce65fca173f9e33"
+        },
+        {
+          "path": "Tests/ToughTrialMacAppTests/V2ActivityClassificationModelTests.swift",
+          "sha256": "561e4ba17c08f4eb60dc46cf5a26c9033bcceba14f3fe083bbdb5679790731bd"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2ActivityTagTests.swift",
+          "sha256": "e677c2df5a7897cb84a19711cd75c7e7e47e13e85fc0d8ab9d8dad776792d9ca"
+        },
+        {
+          "path": "docs/qa/2026-10-23-time-correction-and-health.md",
+          "sha256": "3cd9ef44f6034959ff7e154be5d6a9b52765547811636a694309fe45c461de38"
+        },
+        {
+          "path": "docs/qa/2026-10-23-build38-release.md",
+          "sha256": "afbcccae1fb2882143b0b50e90e504ee63268648f8528f33c2f7e2ee26c11426"
+        }
+      ],
+      "delivery": {
+        "assessed_on": "2026-10-23",
+        "implementation": "implemented",
+        "technical_verification": "scoped-core-and-native-pass-with-open-ui-items",
+        "human_acceptance": "pending",
+        "release": "mac-and-testflight-1.0-38",
+        "open_items": "真实 AI 语义测试因测试进程无配置而跳过；用户手机实际分类待验收。",
+        "execution_refs": [
+          "exec_3d964ede568251b43e59ecf7",
+          "exec_0ac9a6078bc146ada83384d1",
+          "exec_7dab315013d7d168b18beff7",
+          "exec_7e2809d674af7b084c06213e",
+          "exec_aebf831ed318735b1889fb7f",
+          "exec_f566f48735b08a6422493cc6",
+          "exec_3ecd3f6e673e2082c0c0049a",
+          "exec_34e7dc7d3e287ad2a3e155a6",
+          "exec_8058c3074e8f2bcdf6dd6c7b",
+          "exec_556c73c9588d7b3c01d41d4c",
+          "exec_c665fa0672371005e39b06c4"
+        ],
+        "unresolved_execution": "exec_fa1c838b3cf7abd6a8be4c2d",
+        "retest_note": "四项 UI 测试实际通过；原运行保留 request.py 来源变化告警，独立结果和 377 文件哈希核对通过。旧未闭合执行保留。",
+        "locked_release_verified": true
+      }
+    },
+    {
+      "id": "recall.activity-time",
+      "title": "每日时间投入",
+      "purpose": "实际执行段按本地日截取，待分类纳入分母，历史重叠提示，按当前标签汇总。",
+      "aliases": [
+        "每日时间投入"
+      ],
+      "status": "implemented",
+      "preconditions": [
+        "Mac 1.0 (36) 已安装；TestFlight 1.0 (36) 已处理完成并加入个人测试组。与 Build 35 功能源码相同；完整人工验收仍待进行。"
+      ],
+      "user_path": [
+        "回想 → 时间投入 → 选择日期 → 展开活动分组。"
+      ],
+      "operations": [
+        {
+          "kind": "ui",
+          "entry": "回想 → 时间投入 → 选择日期 → 展开活动分组。",
+          "effect": "read-only",
+          "authorization": "用户已授权实施；仅操作指定任务。新标签建议经确认后创建，时间投入只读。"
+        }
+      ],
+      "acceptance": [
+        {
+          "source": "docs/superpowers/specs/2026-10-22-activity-tags-and-direction-tree-design.md",
+          "expected": "实际执行段按本地日截取，待分类纳入分母，历史重叠提示，按当前标签汇总。"
+        },
+        {
+          "source": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "expected": "核对已运行的领域和原生交互证据；未覆盖、失败或终态缺失不计通过；人工验收和发布分别追踪。"
+        },
+        {
+          "source": "docs/qa/2026-10-22-build35-release.md",
+          "expected": "Mac 安装启动与 TestFlight 上传、处理、内部组可安装分别核验；保留失败与未闭合记录，不视为人工验收。"
+        }
+      ],
+      "ontology_refs": [],
+      "evidence": [
+        {
+          "path": "docs/superpowers/specs/2026-10-22-activity-tags-and-direction-tree-design.md",
+          "sha256": "2507b378d1c7b23cf62e996e8e0e2962fa453317981c991733bcf2fc164b3746"
+        },
+        {
+          "path": "docs/superpowers/plans/2026-10-22-activity-tags-and-direction-tree.md",
+          "sha256": "05a053eed1540c1e0ed2359ab39361a39ada5cc430414497a425f4fef58984ea"
+        },
+        {
+          "path": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "sha256": "3bc1a0bfd2eb0d2ebb72c477e585026d1c4f980ff9e8301d47090392eaff9aa9"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ActivityTimeReport.swift",
+          "sha256": "4734510a178f52cfd8c42bc0f3303249c19fe25d3203136465b801bb17ae89df"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2ActivityTimeView.swift",
+          "sha256": "f8de293a6f7eb06bacc32bd7aa200512dae461825bb1c87ec6e1257902b7c750"
+        },
+        {
+          "path": "Tests/ToughTrialCaptureTests/V2ActivityTagDomainTests.swift",
+          "sha256": "65960ed0e6a19deffd54ed593cfc14a697e3c8cacad236cd62bbb7fd2ee6927b"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/ToughTrialRecallAnalysisUITests.swift",
+          "sha256": "ffd962f392974e1ed8000e91eaa67d6814332e0f129ca151999613f05dc403bc"
+        },
+        {
+          "path": "docs/qa/2026-10-22-build35-release.md",
+          "sha256": "2d0c4f5aaeb00eb890b1644ecfcbee5b01634b210a9bee4982486404b83abfa6"
+        },
+        {
+          "path": "docs/qa/2026-10-22-build36-locked-test.md",
+          "sha256": "86abb7cb498e51a3eea5e06a748c0f40d1db452ee6500f1e85090fee7794b5c6"
+        }
+      ],
+      "delivery": {
+        "assessed_on": "2026-10-22",
+        "implementation": "implemented",
+        "technical_verification": "scoped-core-and-native-pass-with-open-ui-items",
+        "human_acceptance": "pending",
+        "release": "mac36-installed-testflight36-internal-testing",
+        "open_items": "iOS 空态日期与关闭复测通过；分组展开和真机统计显示仍待完整原生验收。",
+        "execution_refs": [
+          "exec_3d964ede568251b43e59ecf7",
+          "exec_0ac9a6078bc146ada83384d1",
+          "exec_7dab315013d7d168b18beff7",
+          "exec_7e2809d674af7b084c06213e",
+          "exec_aebf831ed318735b1889fb7f",
+          "exec_f566f48735b08a6422493cc6",
+          "exec_3ecd3f6e673e2082c0c0049a",
+          "exec_34e7dc7d3e287ad2a3e155a6",
+          "exec_8058c3074e8f2bcdf6dd6c7b",
+          "exec_556c73c9588d7b3c01d41d4c",
+          "exec_c665fa0672371005e39b06c4"
+        ],
+        "unresolved_execution": "exec_fa1c838b3cf7abd6a8be4c2d",
+        "retest_note": "四项 UI 测试实际通过；原运行保留 request.py 来源变化告警，独立结果和 377 文件哈希核对通过。旧未闭合执行保留。",
+        "locked_release_verified": true
+      }
+    },
+    {
+      "id": "tasks.long-term-direction-tree",
+      "title": "长期方向树",
+      "purpose": "批准的方向骨架，沿用树形拖动缩放，多层关系及撤销，不覆盖既有树。",
+      "aliases": [
+        "长期方向树"
+      ],
+      "status": "implemented",
+      "preconditions": [
+        "Mac 1.0 (36) 已安装；TestFlight 1.0 (36) 已处理完成并加入个人测试组。与 Build 35 功能源码相同；完整人工验收仍待进行。"
+      ],
+      "user_path": [
+        "任务 → 结构 → 添加长期方向树；已有树时从成长树操作菜单添加。",
+        "选择节点继续编辑、移动、添加分支；支持撤销本次创建。"
+      ],
+      "operations": [
+        {
+          "kind": "ui",
+          "entry": "任务 → 结构 → 添加长期方向树；已有树时从成长树操作菜单添加。",
+          "effect": "write",
+          "authorization": "用户已授权实施；仅操作指定任务。新标签建议经确认后创建，时间投入只读。"
+        }
+      ],
+      "acceptance": [
+        {
+          "source": "docs/superpowers/specs/2026-10-22-activity-tags-and-direction-tree-design.md",
+          "expected": "批准的方向骨架，沿用树形拖动缩放，多层关系及撤销，不覆盖既有树。"
+        },
+        {
+          "source": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "expected": "核对已运行的领域和原生交互证据；未覆盖、失败或终态缺失不计通过；人工验收和发布分别追踪。"
+        },
+        {
+          "source": "docs/qa/2026-10-22-build35-release.md",
+          "expected": "Mac 安装启动与 TestFlight 上传、处理、内部组可安装分别核验；保留失败与未闭合记录，不视为人工验收。"
+        }
+      ],
+      "ontology_refs": [],
+      "evidence": [
+        {
+          "path": "docs/superpowers/specs/2026-10-22-activity-tags-and-direction-tree-design.md",
+          "sha256": "2507b378d1c7b23cf62e996e8e0e2962fa453317981c991733bcf2fc164b3746"
+        },
+        {
+          "path": "docs/superpowers/plans/2026-10-22-activity-tags-and-direction-tree.md",
+          "sha256": "05a053eed1540c1e0ed2359ab39361a39ada5cc430414497a425f4fef58984ea"
+        },
+        {
+          "path": "docs/qa/2026-10-22-activity-tags-and-direction-tree.md",
+          "sha256": "3bc1a0bfd2eb0d2ebb72c477e585026d1c4f980ff9e8301d47090392eaff9aa9"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2DirectionTree.swift",
+          "sha256": "7e1ff4af2ce15ee763fc92b23681233a04b05bb8253bd84047c346f754f55bab"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2GrowthTreeWorkspaceView.swift",
+          "sha256": "7156b40e17990cf898cac859c270519331719ee90750be346e2ae451dae2acfb"
+        },
+        {
+          "path": "Tests/ToughTrialCaptureTests/V2ActivityTagDomainTests.swift",
+          "sha256": "65960ed0e6a19deffd54ed593cfc14a697e3c8cacad236cd62bbb7fd2ee6927b"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2GrowthTreeUITests.swift",
+          "sha256": "12b8f8adcb51c72147bfb6b3b1103cdbbabdc07961b8cdaa1fec23fda41641d7"
+        },
+        {
+          "path": "docs/qa/2026-10-22-build35-release.md",
+          "sha256": "2d0c4f5aaeb00eb890b1644ecfcbee5b01634b210a9bee4982486404b83abfa6"
+        },
+        {
+          "path": "docs/qa/2026-10-22-build36-locked-test.md",
+          "sha256": "86abb7cb498e51a3eea5e06a748c0f40d1db452ee6500f1e85090fee7794b5c6"
+        }
+      ],
+      "delivery": {
+        "assessed_on": "2026-10-22",
+        "implementation": "implemented",
+        "technical_verification": "scoped-core-and-native-pass-with-open-ui-items",
+        "human_acceptance": "pending",
+        "release": "mac36-installed-testflight36-internal-testing",
+        "open_items": "用户生产库尚未添加骨架；真机拖动/缩放与已有树实际挂接待人工验收。",
+        "execution_refs": [
+          "exec_3d964ede568251b43e59ecf7",
+          "exec_0ac9a6078bc146ada83384d1",
+          "exec_7dab315013d7d168b18beff7",
+          "exec_7e2809d674af7b084c06213e",
+          "exec_aebf831ed318735b1889fb7f",
+          "exec_f566f48735b08a6422493cc6",
+          "exec_3ecd3f6e673e2082c0c0049a",
+          "exec_34e7dc7d3e287ad2a3e155a6",
+          "exec_8058c3074e8f2bcdf6dd6c7b",
+          "exec_556c73c9588d7b3c01d41d4c",
+          "exec_c665fa0672371005e39b06c4"
+        ],
+        "unresolved_execution": "exec_fa1c838b3cf7abd6a8be4c2d",
+        "retest_note": "四项 UI 测试实际通过；原运行保留 request.py 来源变化告警，独立结果和 377 文件哈希核对通过。旧未闭合执行保留。",
+        "locked_release_verified": true
+      }
+    },
+    {
+      "id": "execution.time-correction",
+      "title": "执行时间修正",
+      "purpose": "修正忘记暂停造成的跨夜时间，保留审计、安全撤销并重算每日累计。",
+      "aliases": [
+        "忘记关计时",
+        "调整开始时间",
+        "调整结束时间"
+      ],
+      "status": "implemented",
+      "preconditions": [
+        "本地开发版，使用修正后同步格式为 v4，需要两端升级。"
+      ],
+      "user_path": [
+        "任务或成长树详情 → 执行记录 · 调整时间 → 选择记录 → 起止日期时间 → 保存／撤销"
+      ],
+      "operations": [
+        {
+          "kind": "ui",
+          "entry": "执行记录 → 调整时间",
+          "effect": "write",
+          "authorization": "用户明确保存实际起止时间；不猜测真实结束时间，不更改任务完成状态。"
+        }
+      ],
+      "acceptance": [
+        {
+          "source": "docs/qa/2026-10-23-time-correction-and-health.md",
+          "expected": "覆盖跨夜、取消、过期保护、重叠、撤销、同步；并发修正不让 AI 覆盖。"
+        }
+      ],
+      "ontology_refs": [],
+      "evidence": [
+        {
+          "path": "docs/qa/2026-10-23-time-correction-and-health.md",
+          "sha256": "3cd9ef44f6034959ff7e154be5d6a9b52765547811636a694309fe45c461de38"
+        },
+        {
+          "path": "Sources/ToughTrialV2Core/V2ExecutionTimeCorrection.swift",
+          "sha256": "9eddae5ae3bf2409dc5250065f4c0f7ae7cd8e415fc2b836a3bf283afb5a14cf"
+        },
+        {
+          "path": "Sources/ToughTrialV2App/V2ExecutionHistoryView.swift",
+          "sha256": "eaf65cc3f2cd7c950d304f2b679440f3ab19f5589c379b0de9e60aad7b01792e"
+        },
+        {
+          "path": "Tests/ToughTrialWorkspaceTests/V2ExecutionCorrectionTests.swift",
+          "sha256": "28b8010d37f782e43a86ff78b5c022b985270133f48e6850eec19a4f13ab3b9e"
+        },
+        {
+          "path": "Tests/ToughTrialUITests/V2ExecutionCorrectionUITests.swift",
+          "sha256": "ec809e2beff7844b86dab592e1796ac0b5fa440c817c36714a04124363615a2d"
+        },
+        {
+          "path": "docs/qa/2026-10-23-build38-release.md",
+          "sha256": "afbcccae1fb2882143b0b50e90e504ee63268648f8528f33c2f7e2ee26c11426"
+        }
+      ],
+      "delivery": {
+        "assessed_on": "2026-10-23",
+        "implementation": "implemented",
+        "technical_verification": "core-mac-model-build-and-iphone-time-save-undo-pass; detailed-ui-gaps-in-qa",
+        "human_acceptance": "pending",
+        "release": "mac-and-testflight-1.0-38",
+        "open_items": "并发时间修正人工处理入口待完善；真实手机验收待进行。"
       }
     }
   ],

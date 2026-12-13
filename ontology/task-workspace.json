@@ -46,7 +46,7 @@
       "type": "invariant",
       "label": "非空标题、拒绝过期覆盖、保留身份与层级",
       "references": [
-        "Sources/ToughTrialV2Core/V2TaskClassification.swift"
+        "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift"
       ]
     },
     {
@@ -135,8 +135,8 @@
       "type": "symbol",
       "label": "共享任务更新规则",
       "binding": {
-        "path": "Sources/ToughTrialV2Core/V2TaskClassification.swift",
-        "symbol": "V2Engine.updateTaskClassification(id:title:note:classification:expectedTask:at:)"
+        "path": "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift",
+        "symbol": "V2Engine.updateTaskDocument(id:title:note:classification:expectedTask:at:)"
       }
     },
     {
@@ -464,14 +464,14 @@
       "to": "rule.tasks.edit",
       "relation": "constrained_by",
       "provenance": "source_review",
-      "evidence": "Sources/ToughTrialV2Core/V2TaskClassification.swift"
+      "evidence": "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift"
     },
     {
       "from": "core.tasks.update",
       "to": "data.Task.document",
       "relation": "writes",
       "provenance": "source_review",
-      "evidence": "Sources/ToughTrialV2Core/V2TaskClassification.swift"
+      "evidence": "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift"
     },
     {
       "from": "code.mac.editor",
@@ -527,14 +527,14 @@
       "to": "core.tasks.update",
       "relation": "implements",
       "provenance": "source_review",
-      "evidence": "Sources/ToughTrialV2Core/V2TaskClassification.swift"
+      "evidence": "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift"
     },
     {
       "from": "code.engine.update",
       "to": "code.engine.commit",
       "relation": "invokes",
       "provenance": "source_review",
-      "evidence": "Sources/ToughTrialV2Core/V2TaskClassification.swift"
+      "evidence": "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift"
     },
     {
       "from": "code.engine.commit",

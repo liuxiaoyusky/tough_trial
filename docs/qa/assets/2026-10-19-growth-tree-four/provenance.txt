@@ -1,0 +1,1 @@
+iOS 26.5; SwiftUI ImageRenderer; 430×932 pt @3x; synthetic data
