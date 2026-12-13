@@ -20,7 +20,7 @@ const rules = [
   {
     name: "assigned credential value",
     pattern:
-      /(?:api[_-]?key|client[_-]?secret|app[_-]?secret|access[_-]?token|refresh[_-]?token)\s*[:=]\s*["']([A-Za-z0-9_./+=-]{8,})["']/i,
+      /(?:api[_-]?key|client[_-]?secret|app[_-]?secret|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*["']([A-Za-z0-9_./+=-]{8,})["']/i,
     allow: (match) =>
       /(?:fake|test|example|placeholder|never-sent)/i.test(match[1]),
   },
@@ -48,7 +48,7 @@ const rules = [
   },
 ];
 const localDenylistPath = new URL(
-  "sensitive-patterns.local.txt",
+  "Tools/sensitive-patterns.local.txt",
   repositoryRoot,
 );
 const localDenylist = existsSync(localDenylistPath)
@@ -78,8 +78,8 @@ for (const relativePath of output.split("\0").filter(Boolean)) {
 
   const text = contents.toString("utf8");
   for (const rule of rules) {
-    const match = text.match(rule.pattern);
-    if (match && !rule.allow?.(match)) {
+    const matches = text.matchAll(new RegExp(rule.pattern.source, rule.pattern.flags + "g"));
+    if ([...matches].some((match) => !rule.allow?.(match))) {
       violations.push({ relativePath, rule: rule.name });
     }
   }

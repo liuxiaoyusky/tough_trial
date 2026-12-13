@@ -105,7 +105,7 @@ $('noteForm').onsubmit=e=>{
 };
 $('details').onclick=()=>{
   const box=$('sourceDetails');box.replaceChildren();
-  [current.feature_id+' · '+current.route,kinds[current.kind],current.provenance,current.kind==='design'?'此图为概念探索；最终外观需用产品同一套 UI 组件渲染后再评审（iOS 使用 SwiftUI）。':'这是实际渲染的原始画面，未用网页重绘；历史截图不等于当前安装版本。','功能状态：'+current.implementation_status,'验收：'+current.verification,'图片版本：'+current.revision.slice(0,12)].forEach(t=>box.append(element('p',t)));
+  [current.feature_id+' · '+current.route,kinds[current.kind],current.provenance,current.kind==='design'?'此图为概念探索；最终外观需用产品同一套 UI 组件渲染后再评审（iOS 使用 SwiftUI）。':current.kind==='web'?'这是网页实际渲染的截图；网页原型不代表原生 App 的实现或视觉验收。':'这是实际渲染的原始画面，未用网页重绘；历史截图不等于当前安装版本。','功能状态：'+current.implementation_status,'验收：'+current.verification,'图片版本：'+current.revision.slice(0,12)].forEach(t=>box.append(element('p',t)));
   const code=element('details');code.append(element('summary','代码与验收来源'));current.code.forEach(c=>code.append(element('p',c.symbol+' — '+c.path)));current.acceptance.forEach(a=>code.append(element('p',a.source+'：'+a.expected)));box.append(code);
   box.append(element('p','同功能画面对照'));const related=element('div','','related');manifest.pages.filter(p=>p.feature_id===current.feature_id).forEach(p=>related.append(action(p.title+' · '+kinds[p.kind],()=>{$('kindFilter').value='all';$('feature').value=current.feature_id;choose(p);$('detailsDialog').close();})));box.append(related);$('detailsDialog').showModal();
 };

@@ -52,7 +52,7 @@ def inspect(root=ROOT):
             if listed.get(page_id) != Path(page["image"]).name:
                 errors.append(f"Page/image mismatch: {page_id}")
             local(root, page["image"])
-            if page["kind"] not in ("design", "simulator", "device"):
+            if page["kind"] not in ("design", "native-preview", "simulator", "device", "web"):
                 errors.append(f"Invalid evidence kind: {page_id}")
             links[page_id] = {**page, "feature_id": feature["id"], "feature_title": feature["title"],
                               "route": ui["route"], "implementation_status": ui["implementation_status"],
