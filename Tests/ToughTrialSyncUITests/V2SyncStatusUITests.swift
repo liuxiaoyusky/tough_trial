@@ -22,7 +22,7 @@ final class V2SyncStatusUITests: XCTestCase {
         #if os(macOS)
         app.activate()
         #endif
-        XCTAssertTrue(app.buttons["sync.status.open"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons.matching(identifier: "sync.status.open").firstMatch.waitForExistence(timeout: 15))
     }
 
     #if os(macOS)
@@ -39,9 +39,13 @@ final class V2SyncStatusUITests: XCTestCase {
     }
     #endif
 
-    private func press(_ id: String) {
+    private func visibleButton(_ id: String) -> XCUIElement {
         let matches = app.buttons.matching(identifier: id)
-        let button = matches.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? matches.firstMatch
+        return matches.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? matches.firstMatch
+    }
+
+    private func press(_ id: String) {
+        let button = visibleButton(id)
         XCTAssertTrue(button.waitForExistence(timeout: 5), app.debugDescription)
         #if os(macOS)
         clickMac(button)
@@ -60,12 +64,12 @@ final class V2SyncStatusUITests: XCTestCase {
 
     func testManualSyncCloseWhileBusyAndNoOpResult() {
         launch("pending")
-        waitLabel(app.buttons["sync.status.open"], contains: "待同步")
+        waitLabel(visibleButton("sync.status.open"), contains: "待同步")
         press("sync.status.open"); press("sync.status.now")
         XCTAssertFalse(app.buttons["sync.status.now"].isEnabled)
         waitLabel(app.staticTexts["sync.status.current"], contains: "正在同步")
         press("sync.status.close")
-        waitLabel(app.buttons["sync.status.open"], contains: "已同步")
+        waitLabel(visibleButton("sync.status.open"), contains: "已同步")
         press("sync.status.open")
         waitLabel(app.staticTexts["sync.status.changes.tasks"], contains: "新增 1 · 更新 1")
         press("sync.status.now")
@@ -85,7 +89,7 @@ final class V2SyncStatusUITests: XCTestCase {
         waitLabel(app.staticTexts["sync.status.feedback"], contains: "同步未完成")
         XCTAssertTrue(app.staticTexts["sync.status.error"].exists)
         press("sync.status.close")
-        waitLabel(app.buttons["sync.status.open"], contains: "同步未完成")
+        waitLabel(visibleButton("sync.status.open"), contains: "同步未完成")
         press("sync.status.open"); press("sync.status.now")
         waitLabel(app.staticTexts["sync.status.feedback"], contains: "本次手动同步完成")
         XCTAssertFalse(app.staticTexts["sync.status.error"].exists)
@@ -93,7 +97,7 @@ final class V2SyncStatusUITests: XCTestCase {
 
     func testConflictDisablesSyncAndOpensResolutionPage() {
         launch("conflict")
-        waitLabel(app.buttons["sync.status.open"], contains: "冲突待处理")
+        waitLabel(visibleButton("sync.status.open"), contains: "冲突待处理")
         press("sync.status.open")
         XCTAssertFalse(app.buttons["sync.status.now"].isEnabled)
         press("sync.status.settings")
@@ -111,7 +115,7 @@ final class V2SyncStatusUITests: XCTestCase {
         app.buttons["完成"].tap()
         #endif
         press("sync.status.close")
-        waitLabel(app.buttons["sync.status.open"], contains: "冲突待处理")
+        waitLabel(visibleButton("sync.status.open"), contains: "冲突待处理")
     }
 
     func testExplorationConflictOffersManualChoicesAndSyncsAfterConfirmation() {
@@ -168,6 +172,6 @@ final class V2SyncStatusUITests: XCTestCase {
         XCTAssertFalse(app.buttons["sync.status.now"].isEnabled)
         XCTAssertTrue(app.staticTexts["尚无成功同步记录"].exists)
         press("sync.status.close")
-        XCTAssertTrue(app.buttons["sync.status.open"].exists)
+        XCTAssertTrue(visibleButton("sync.status.open").exists)
     }
 }

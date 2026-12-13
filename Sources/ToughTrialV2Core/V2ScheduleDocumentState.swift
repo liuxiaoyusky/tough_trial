@@ -209,9 +209,9 @@ public extension V2Engine {
                 }
             } else if item.endAt != nil { throw V2EngineError.invalidPlanTimeRange(item.id) }
         }
+        let tasksByID = document.tasks.firstValuesByID
         for task in document.tasks {
-            if let parentID = task.parentID,
-               document.tasks.first(where: { $0.id == parentID })?.contextID != task.contextID {
+            if let parentID = task.parentID, tasksByID[parentID]?.contextID != task.contextID {
                 throw V2EngineError.parentContextMismatch
             }
         }

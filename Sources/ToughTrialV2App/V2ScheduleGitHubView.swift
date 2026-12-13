@@ -397,13 +397,15 @@ extension V2AppStore {
     func synchronizeConfiguredSchedule(automaticallyResolve: Bool = true) async {
         guard V2PluginStore.shared.enabled("sync") else { scheduleSyncError = "请先在功能与插件中开启日程同步。"; return }
         guard !scheduleSyncBusy, canWrite, let location = engine.snapshot.scheduleDocumentState?.github?.location else { return }
+        let ticket: V2ModuleTicket
+        do { ticket = try V2PluginStore.shared.ticket(["sync"]) }
+        catch { scheduleSyncError = error.localizedDescription; return }
         isPreparingScheduleSync = true
         scheduleSyncError = nil
         scheduleSyncMessage = nil
         var startedNetworkSync = false
         let previousAttemptID = engine.snapshot.scheduleDocumentState?.github?.activeAttemptID
         do {
-            let ticket = try V2PluginStore.shared.ticket(["sync"])
             #if DEBUG
             if let client = V2SyncStatusUITestFixture.client(for: self) {
                 await synchronizeSchedule(using: client)
@@ -427,11 +429,15 @@ extension V2AppStore {
                 await resolveConfiguredScheduleConflict()
             }
         } catch {
-            isPreparingScheduleSync = false
+            defer { isPreparingScheduleSync = false }
             if error is CancellationError { return }
-            if !startedNetworkSync, V2PluginStore.shared.enabled("sync") {
-                do { try engine.failScheduleSyncPreparation(location: location, expectedAttemptID: previousAttemptID, failure: Self.scheduleSyncFailure(error)) }
-                catch { scheduleSyncError = "本地修改已保留，但同步状态暂时无法保存。" }
+            if !startedNetworkSync, (try? V2PluginStore.shared.validate(ticket)) != nil {
+                do {
+                    try await engine.recordScheduleSyncFailure(location: location, expectedAttemptID: previousAttemptID,
+                                                               failure: Self.scheduleSyncFailure(error)) {
+                        try V2PluginStore.shared.validate(ticket)
+                    }
+                } catch { scheduleSyncError = "本地修改已保留，但同步状态暂时无法保存。" }
                 refreshProjection(at: Date())
             }
             if scheduleSyncError == nil { scheduleSyncError = error.localizedDescription }
@@ -449,13 +455,17 @@ extension V2AppStore {
         var attempt: V2ScheduleSyncAttempt?
         let started = Date()
         do {
-            let currentAttempt = try engine.beginScheduleSync()
+            let currentAttempt = try await engine.beginScheduleSync {
+                try V2PluginStore.shared.validate(ticket)
+            }
             attempt = currentAttempt
-            let result = try await V2ScheduleSynchronizer.synchronize(currentAttempt, using: client, preflight: {
+            let transfer = try await V2ScheduleSynchronizer.transfer(currentAttempt, using: client, preflight: {
                 try await MainActor.run { try V2PluginStore.shared.validate(ticket) }
             })
             try V2PluginStore.shared.validate(ticket)
-            try engine.acceptScheduleSync(result, attempt: currentAttempt)
+            try await engine.acceptScheduleSync(transfer) {
+                try V2PluginStore.shared.validate(ticket)
+            }
             refreshAfterScheduleFileChange()
             let pending = engine.snapshot.scheduleDocumentState?.github?.requiresRetry == true
             if engine.snapshot.scheduleDocumentState?.github?.initialMerge != nil {
@@ -470,8 +480,12 @@ extension V2AppStore {
             guard (try? V2PluginStore.shared.validate(ticket)) != nil else { scheduleSyncMessage = "同步已停止，旧结果未写入本机。"; return }
             if let attempt {
                 let failure = Self.scheduleSyncFailure(error)
-                do { try engine.failScheduleSync(attempt, failure: failure) }
-                catch { scheduleSyncError = "本地日程已保留，但同步状态暂时无法保存。" }
+                do {
+                    try await engine.recordScheduleSyncFailure(location: attempt.location, expectedAttemptID: attempt.id,
+                                                               failure: failure) {
+                        try V2PluginStore.shared.validate(ticket)
+                    }
+                } catch { scheduleSyncError = "本地日程已保留，但同步状态暂时无法保存。" }
             }
             if scheduleSyncError == nil { scheduleSyncError = error.localizedDescription }
             refreshProjection(at: Date())

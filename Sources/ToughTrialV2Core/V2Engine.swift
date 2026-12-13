@@ -37,8 +37,17 @@ public enum V2EngineError: Error, Equatable, Sendable {
 
 public final class V2Engine {
     public private(set) var snapshot: V2AppSnapshot {
-        didSet { revision &+= 1 }
+        didSet {
+            revision &+= 1
+            let previous = oldValue.scheduleDocumentState?.github
+            let current = snapshot.scheduleDocumentState?.github
+            if previous?.location != current?.location || previous?.activeAttemptID != current?.activeAttemptID {
+                scheduleSyncRevision &+= 1
+            }
+        }
     }
+    // Detect a changed binding (A -> B -> A) or a completed attempt (idle -> active -> idle).
+    private var scheduleSyncRevision: UInt64 = 0
     /// Local invalidation token. Only changes after a successful commit.
     public private(set) var revision: UInt64 = 0
 
@@ -1010,6 +1019,62 @@ public final class V2Engine {
         snapshot = next
         onCommandCommitted?(descriptor)
         return result
+    }
+
+    /// Prepare from immutable values on the concurrent executor. Only the owner publishes
+    /// the candidate, after rechecking the permissions and revision under the commit lock.
+    @MainActor
+    func commitScheduleSync<Value: Sendable>(
+        commandID: String, finishIfCancelled: Bool = false, validate: @MainActor () throws -> Void,
+        _ mutation: @Sendable (inout V2AppSnapshot) throws -> Value
+    ) async throws -> Value {
+        let runtime = moduleRuntime
+        try runtime.requireCommand(commandID, modules: ["core.sync"])
+        let ticket = try runtime.ticket(forCommand: commandID)
+        let syncRevision = commitLock.withLock { scheduleSyncRevision }
+        while true {
+            // A confirmed upload or failure still needs local bookkeeping after polling stops.
+            // The module, binding and attempt guards apply even in that case.
+            if !finishIfCancelled { try Task.checkCancellation() }
+            let (initial, version) = commitLock.withLock { (snapshot, revision) }
+            let prepared = await Self.prepareSync(initial, store: store, finishIfCancelled: finishIfCancelled, mutation)
+            try validate()
+            if !finishIfCancelled { try Task.checkCancellation() }
+            let published = try commitLock.withLock { () throws -> Value? in
+                guard runtime === moduleRuntime, scheduleSyncRevision == syncRevision else {
+                    throw V2ScheduleSyncError.staleAttempt
+                }
+                try runtime.validate(ticket)
+                try runtime.requireCommand(commandID, modules: ["core.sync"])
+                // Discard stale errors as well as stale data. Reuse the network response.
+                guard revision == version else { return nil }
+                let (next, value, bytes) = try prepared.get()
+                guard let descriptor = runtime.commandDescriptor(commandID) else {
+                    throw V2ModuleRuntimeError.commandNotRegistered(commandID)
+                }
+                if let bytes { try store?.writeEncodedSnapshot(bytes) }
+                snapshot = next
+                onCommandCommitted?(descriptor)
+                return .some(value)
+            }
+            if let published { return published }
+        }
+    }
+
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    private static func prepareSync<Value: Sendable>(
+        _ initial: V2AppSnapshot, store: V2JSONSnapshotStore?, finishIfCancelled: Bool,
+        _ mutation: @Sendable (inout V2AppSnapshot) throws -> Value
+    ) async -> Result<(V2AppSnapshot, Value, Data?), Error> {
+        Result {
+            var next = initial
+            let value = try mutation(&next)
+            if !finishIfCancelled { try Task.checkCancellation() }
+            V2OutboxPolicy.enqueueChanges(from: initial, into: &next, at: Date())
+            return (next, value, try store?.encodeSnapshot(next))
+        }
     }
 
     /// Host-only maintenance commits are allowed to finish durable cleanup

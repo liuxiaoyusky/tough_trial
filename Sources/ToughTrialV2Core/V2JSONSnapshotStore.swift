@@ -59,17 +59,26 @@ public struct V2JSONSnapshotStore: Sendable {
     }
 
     public func save(_ snapshot: V2AppSnapshot, fileManager: FileManager = .default) throws {
+        try writeEncodedSnapshot(encodeSnapshot(snapshot), fileManager: fileManager)
+    }
+
+    func encodeSnapshot(_ snapshot: V2AppSnapshot) throws -> Data {
         guard snapshot.schemaVersion == V2AppSnapshot.currentSchemaVersion else {
             throw V2SnapshotStoreError.unsupportedSchema(snapshot.schemaVersion)
         }
+        return try Self.encodeForStorage(snapshot)
+    }
 
-        let directory = fileURL.deletingLastPathComponent()
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-
+    static func encodeForStorage(_ value: some Encodable) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(snapshot)
+        return try encoder.encode(value)
+    }
+
+    func writeEncodedSnapshot(_ data: Data, fileManager: FileManager = .default) throws {
+        let directory = fileURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: fileURL, options: .atomic)
     }
 }

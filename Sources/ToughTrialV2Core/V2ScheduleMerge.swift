@@ -250,16 +250,31 @@ extension V2ScheduleMerge {
 private extension V2ScheduleMerge {
     typealias PrimitiveMap = [String: V2SchedulePrimitive]
 
+    /// Inputs have already passed document validation. Keep the common order and presence
+    /// rules, but never reconstruct untouched records through the field/date codecs.
+    static func mergeRows<Row: Identifiable & Equatable>(
+        _ base: [Row], _ local: [Row], _ remote: [Row],
+        resolve: (String, Row?, Row?, Row?) throws -> Row?
+    ) rethrows -> [Row] where Row.ID == String {
+        if base == local && base == remote { return base }
+        let before = base.firstValuesByID
+        let here = local.firstValuesByID
+        let there = remote.firstValuesByID
+        let ids = mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id))
+        return try ids.compactMap { id in
+            let b = before[id], l = here[id], r = there[id]
+            if let b, b == l && b == r { return b }
+            return try resolve(id, b, l, r)
+        }
+    }
+
     static func mergeContexts(
         base: [V2TaskContext],
         local: [V2TaskContext],
         remote: [V2TaskContext],
         conflicts: inout [V2ScheduleConflict]
     ) -> [V2TaskContext] {
-        mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
-            let b = base.first { $0.id == id }
-            let l = local.first { $0.id == id }
-            let r = remote.first { $0.id == id }
+        mergeRows(base, local, remote) { id, b, l, r in
             guard let candidate = mergePresence(base: b, local: l, remote: r) else { return nil }
             guard let localCandidate = l, let remoteCandidate = r else { return candidate }
             return mergeContextFields(
@@ -278,10 +293,7 @@ private extension V2ScheduleMerge {
         remote: [V2ActivityTag],
         conflicts: inout [V2ScheduleConflict]
     ) -> [V2ActivityTag] {
-        mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
-            let b = base.first { $0.id == id }
-            let l = local.first { $0.id == id }
-            let r = remote.first { $0.id == id }
+        mergeRows(base, local, remote) { id, b, l, r in
             guard let b else {
                 guard let l else { return r }
                 guard let r else { return l }
@@ -310,10 +322,7 @@ private extension V2ScheduleMerge {
         remote: [V2ExplorationQuestion],
         conflicts: inout [V2ScheduleConflict]
     ) -> [V2ExplorationQuestion] {
-        mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
-            let b = base.first { $0.id == id }
-            let l = local.first { $0.id == id }
-            let r = remote.first { $0.id == id }
+        mergeRows(base, local, remote) { id, b, l, r in
             guard let b else {
                 guard let l else { return r }
                 guard let r else { return l }
@@ -350,8 +359,9 @@ private extension V2ScheduleMerge {
         }
         if document.version < 5 {
             compatible.recurringRules = missingRules
+            let plansByID = missingPlans.firstValuesByID
             for index in compatible.planItems.indices {
-                guard let original = missingPlans.first(where: { $0.id == compatible.planItems[index].id }) else { continue }
+                guard let original = plansByID[compatible.planItems[index].id] else { continue }
                 compatible.planItems[index].note = original.note
                 compatible.planItems[index].dailyOccurrence = original.dailyOccurrence
             }
@@ -379,12 +389,11 @@ private extension V2ScheduleMerge {
 
     static func mergeRules(base: [V2RecurringRule], local: [V2RecurringRule], remote: [V2RecurringRule],
                            conflicts: inout [V2ScheduleConflict]) throws -> [V2RecurringRule] {
-        try mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
-            let b = base.first { $0.id == id }
+        try mergeRows(base, local, remote) { id, b, localRow, remoteRow in
             // Missing rows retain the base, as tasks and plans do. Ending is an explicit version,
             // so local recovery or an omitted row cannot orphan a preserved daily occurrence.
-            let l = local.first { $0.id == id } ?? b
-            let r = remote.first { $0.id == id } ?? b
+            let l = localRow ?? b
+            let r = remoteRow ?? b
             let value = mergedScalar(base: try record(b), local: try record(l), remote: try record(r),
                 objectType: .recurringRule, objectID: id, field: "rule", conflicts: &conflicts)
             return decodeRecord(value, as: V2RecurringRule.self)
@@ -413,10 +422,7 @@ private extension V2ScheduleMerge {
         remote: [V2Task],
         conflicts: inout [V2ScheduleConflict]
     ) -> [V2Task] {
-        mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
-            let b = base.first { $0.id == id }
-            let l = local.first { $0.id == id }
-            let r = remote.first { $0.id == id }
+        mergeRows(base, local, remote) { id, b, l, r in
             guard let candidate = mergePresence(base: b, local: l, remote: r) else { return nil }
             guard let localCandidate = l, let remoteCandidate = r else { return candidate }
             if b == nil, let combined = mergeConcurrentGrowthCreation(localCandidate, remoteCandidate) { return combined }
@@ -436,10 +442,7 @@ private extension V2ScheduleMerge {
         remote: [V2PlanItem],
         conflicts: inout [V2ScheduleConflict]
     ) -> [V2PlanItem] {
-        mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
-            let b = base.first { $0.id == id }
-            let l = local.first { $0.id == id }
-            let r = remote.first { $0.id == id }
+        mergeRows(base, local, remote) { id, b, l, r in
             guard let candidate = mergePresence(base: b, local: l, remote: r) else { return nil }
             guard let localCandidate = l, let remoteCandidate = r else { return candidate }
             var planBase = b
@@ -473,10 +476,7 @@ private extension V2ScheduleMerge {
         remote: [V2ExecutionSegment],
         conflicts: inout [V2ScheduleConflict]
     ) -> [V2ExecutionSegment] {
-        mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
-            let b = base.first { $0.id == id }
-            let l = local.first { $0.id == id }
-            let r = remote.first { $0.id == id }
+        mergeRows(base, local, remote) { id, b, l, r in
             guard let candidate = mergePresence(base: b, local: l, remote: r) else { return nil }
             guard let localCandidate = l ?? b, let remoteCandidate = r ?? b else { return candidate }
             return mergeExecutionFields(
@@ -499,10 +499,9 @@ private extension V2ScheduleMerge {
             guard let request else { return .null }
             return .string(String(decoding: try encoder.encode(request), as: UTF8.self))
         }
-        return try mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
-            let b = base.first { $0.id == id }
-            let l = local.first { $0.id == id } ?? b
-            let r = remote.first { $0.id == id } ?? b
+        return try mergeRows(base, local, remote) { id, b, localRow, remoteRow in
+            let l = localRow ?? b
+            let r = remoteRow ?? b
             if let b, b.status != .pending, l != b || r != b {
                 conflicts.append(.init(objectType: .remoteRequest, objectID: id, field: "request",
                     base: try value(b), local: try value(l), remote: try value(r)))
