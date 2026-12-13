@@ -34,6 +34,7 @@ public enum V2AIThinkingCapabilityKind: String, Codable, Equatable, Sendable {
     case kimiK2
     case kimiK27Code
     case miniMax
+    case azureReasoning
     case unknown
 }
 
@@ -109,6 +110,17 @@ public extension V2AIThinking {
         let normalizedModel = normalizedModel(model)
         let host = endpoint.host?.lowercased() ?? ""
         let path = endpoint.path.lowercased()
+
+        // This deployment alias was verified with Azure's v1 API. Other
+        // deployment names stay automatic until their capabilities are checked.
+        if host.hasSuffix(".openai.azure.com"),
+           path == "/openai/v1/chat/completions", normalizedModel == "gpt-latest" {
+            return V2AIThinkingCapability(
+                kind: .azureReasoning,
+                options: [.automatic, .medium, .high],
+                note: "Azure 推理部署支持中 / 高；部署别名对应的模型以服务返回为准。"
+            )
+        }
 
         if isGLMHost(host),
            path.contains("/api/paas/v4") || path.contains("/api/coding/paas/v4") {
@@ -219,6 +231,8 @@ public extension V2AIThinking {
         }
 
         switch capability.kind {
+        case .azureReasoning:
+            return selection == .automatic ? [:] : ["reasoning_effort": selection.rawValue]
         case .glm:
             switch selection {
             case .automatic:

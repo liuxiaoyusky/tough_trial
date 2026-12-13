@@ -104,7 +104,7 @@ final class V2TaskCompletionTests: XCTestCase {
         return (root, V2JSONSnapshotStore(fileURL: root.appendingPathComponent("snapshot.json")))
     }
 
-    func testCompletesAllSameDayItemsPreservesFutureAndLeavesExecutionOpen() throws {
+    func testCompletesAllSameDayItemsPreservesFutureAndStopsExecution() throws {
         let at = date(hour: 18)
         let before = snapshot(
             taskStatus: .active,
@@ -127,8 +127,9 @@ final class V2TaskCompletionTests: XCTestCase {
         XCTAssertEqual(engine.snapshot.planItems.first(where: { $0.id == "future" })?.status, .planned)
         XCTAssertEqual(engine.snapshot.planItems.first(where: { $0.id == "unrelated" })?.status, .planned)
         XCTAssertEqual(engine.snapshot.tasks.first(where: { $0.id == "child" })?.status, .notStarted)
-        XCTAssertEqual(engine.snapshot.executionSegments, before.executionSegments)
-        XCTAssertNil(engine.snapshot.executionSegments.first?.endAt)
+        XCTAssertEqual(engine.snapshot.executionSegments.first?.id, before.executionSegments.first?.id)
+        XCTAssertEqual(engine.snapshot.executionSegments.first?.endAt, at)
+        XCTAssertEqual(engine.snapshot.executionSegments.first?.endReason, .stopped)
         XCTAssertEqual(Set(receipt.changes.map(\.entityID)), ["task", "today-0", "today-1"])
         XCTAssertTrue(receipt.requestID.hasPrefix("task-completion:"))
     }
@@ -181,9 +182,12 @@ final class V2TaskCompletionTests: XCTestCase {
         XCTAssertEqual(undone.id, receipt.id)
         XCTAssertNotNil(undone.undoneAt)
         let restored = try V2Engine.load(from: store)
-        XCTAssertEqual(restored.snapshot.tasks, initial.tasks)
+        var expectedTasks = initial.tasks
+        expectedTasks[expectedTasks.firstIndex { $0.id == "task" }!].status = .paused
+        XCTAssertEqual(restored.snapshot.tasks, expectedTasks)
         XCTAssertEqual(restored.snapshot.planItems, initial.planItems)
-        XCTAssertEqual(restored.snapshot.executionSegments, initial.executionSegments)
+        XCTAssertEqual(restored.snapshot.executionSegments.first?.endAt, at)
+        XCTAssertEqual(restored.snapshot.executionSegments.first?.endReason, .stopped)
         XCTAssertEqual(restored.snapshot.scheduleReceipts.first?.id, receipt.id)
         XCTAssertNotNil(restored.snapshot.scheduleReceipts.first?.undoneAt)
 

@@ -13,14 +13,7 @@ public struct V2TaskClassification: Codable, Equatable, Sendable {
 }
 
 public extension V2Engine {
-    /// Atomically updates title/body and the optional task classification.
-    ///
-    /// The existing task ID is retained. This command updates only the current
-    /// task's document and type; parent/context placement and descendants
-    /// remain untouched because context is a structural grouping, not this
-    /// type label.
-    /// A schedule receipt is recorded so the same undo and stale-write checks
-    /// used by task editing remain available to the app layer.
+    /// Compatibility entry point for callers using the classification editor.
     @discardableResult
     func updateTaskClassification(
         id: String,
@@ -30,45 +23,8 @@ public extension V2Engine {
         expectedTask: V2Task? = nil,
         at date: Date = Date()
     ) throws -> V2ScheduleReceipt {
-        let normalizedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedTitle.isEmpty else {
-            throw V2EngineError.blankTitle
-        }
-
-        return try commit(modules: ["core.tasks"], commandID: "core.tasks.update") { snapshot in
-            guard let index = snapshot.tasks.firstIndex(where: { $0.id == id }) else {
-                throw V2EngineError.taskNotFound(id)
-            }
-            let current = snapshot.tasks[index]
-            guard current.status != .archived else {
-                throw V2EngineError.taskArchived(id)
-            }
-            if let expectedTask, current != expectedTask {
-                throw V2EngineError.staleScheduleProposal(id)
-            }
-            let beforeTarget = current
-            var afterTarget = current
-            afterTarget.title = normalizedTitle
-            afterTarget.note = note
-            afterTarget.kind = classification.kind
-            afterTarget.updatedAt = date
-            snapshot.tasks[index] = afterTarget
-
-            var changes: [V2ScheduleChange] = []
-            if beforeTarget != afterTarget {
-                changes.append(.init(taskID: id, before: beforeTarget, after: afterTarget))
-            }
-
-            let receipt = V2ScheduleReceipt(
-                id: UUID().uuidString,
-                requestID: "task-classification:" + UUID().uuidString,
-                summary: "修改任务分类",
-                changes: changes,
-                createdAt: date
-            )
-            snapshot.scheduleReceipts.append(receipt)
-            return receipt
-        }
+        try updateTaskDocument(id: id, title: title, note: note, classification: classification,
+                               expectedTask: expectedTask, at: date)
     }
 
     /// Convenience overload for callers that already have the individual

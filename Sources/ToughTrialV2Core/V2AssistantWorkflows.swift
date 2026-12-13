@@ -14,6 +14,10 @@ public enum V2AssistantWorkflows {
     }
 
     private static let workflows: [Workflow] = [
+        .init(id: "transcription.retrieve", requiredTools: ["core.transcription.search", "core.transcription.read"], instruction: """
+        用户问最新转录、上传的音视频或识别进展时，先查本机转录库。问“最新/刚刚”用 search 空参数，按最近保存时间查看状态；要内容再用返回的 recordReference 调用 read，较长逐字稿按 nextOffset 继续读取所需片段。摘要是摘要，不等于全文；partial 为 true 时说明只是已保存的部分文字。
+        聊天听写、聊天附件和转录库是三种不同来源；即使聊天没有附件，也不能直接说看不到转录。不能把用户刚说的话当成音视频的逐字稿。没有查到、读取失败、转录未完成和模块停用分别说明；引用实际记录标题和时间。这里只能读本机已保存记录，GitHub 日程同步不包含转录。
+        """),
         .init(id: "tasks.organize", requiredTools: ["core.tasks.schedule"], instruction: """
         你在 Tough Trial 中协助用户整理任务，任务卡片与今天/任务页面共用数据。
         用户直接口述待办，例如“今天要做几件事，第一…第二…第三…”，应使用 core.tasks.schedule 整理为结构化任务卡片，不要只复述清单或泛问“创建任务还是排顺序”。

@@ -1,7 +1,7 @@
 import Foundation
 
 public struct V2ScheduleDocument: Codable, Equatable, Sendable {
-    public static let currentVersion = 1
+    public static let currentVersion = 6
 
     public var version: Int
     public var id: String
@@ -13,9 +13,12 @@ public struct V2ScheduleDocument: Codable, Equatable, Sendable {
     public var remoteRequests: [V2ScheduleRemoteRequest]
     public var preamble: String
     public var postamble: String
+    public var activityTags: [V2ActivityTag]
+    public var recurringRules: [V2RecurringRule]
+    public var explorationQuestions: [V2ExplorationQuestion]
 
     public init(
-        version: Int = V2ScheduleDocument.currentVersion,
+        version: Int = 1,
         id: String,
         timeZoneIdentifier: String,
         taskContexts: [V2TaskContext],
@@ -24,9 +27,18 @@ public struct V2ScheduleDocument: Codable, Equatable, Sendable {
         executionSegments: [V2ExecutionSegment],
         remoteRequests: [V2ScheduleRemoteRequest] = [],
         preamble: String = "",
-        postamble: String = ""
+        postamble: String = "",
+        activityTags: [V2ActivityTag] = [],
+        recurringRules: [V2RecurringRule] = [],
+        explorationQuestions: [V2ExplorationQuestion] = []
     ) {
-        self.version = version
+        let minimumVersion = tasks.contains(where: { $0.activityTag != nil || $0.activityTagRevision != nil }) || !activityTags.isEmpty
+            ? 3 : (tasks.contains(where: { $0.growth != nil }) ? 2 : 1)
+        self.version = max(version, executionSegments.contains { $0.timeCorrections != nil } ? 4 : minimumVersion)
+        if !recurringRules.isEmpty || planItems.contains(where: { $0.dailyOccurrence != nil || $0.note != nil || $0.status == .notCompleted }) {
+            self.version = max(self.version, 5)
+        }
+        if !explorationQuestions.isEmpty { self.version = max(self.version, 6) }
         self.id = id
         self.timeZoneIdentifier = timeZoneIdentifier
         self.taskContexts = taskContexts
@@ -36,10 +48,13 @@ public struct V2ScheduleDocument: Codable, Equatable, Sendable {
         self.remoteRequests = remoteRequests
         self.preamble = preamble
         self.postamble = postamble
+        self.activityTags = activityTags
+        self.recurringRules = recurringRules
+        self.explorationQuestions = explorationQuestions
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, id, timeZoneIdentifier, taskContexts, tasks, planItems, executionSegments, remoteRequests, preamble, postamble
+        case version, id, timeZoneIdentifier, taskContexts, tasks, planItems, executionSegments, remoteRequests, preamble, postamble, activityTags, recurringRules, explorationQuestions
     }
 
     public init(from decoder: Decoder) throws {
@@ -54,6 +69,9 @@ public struct V2ScheduleDocument: Codable, Equatable, Sendable {
         remoteRequests = try c.decodeIfPresent([V2ScheduleRemoteRequest].self, forKey: .remoteRequests) ?? []
         preamble = try c.decode(String.self, forKey: .preamble)
         postamble = try c.decode(String.self, forKey: .postamble)
+        activityTags = try c.decodeIfPresent([V2ActivityTag].self, forKey: .activityTags) ?? []
+        recurringRules = try c.decodeIfPresent([V2RecurringRule].self, forKey: .recurringRules) ?? []
+        explorationQuestions = version >= 6 ? try c.decode([V2ExplorationQuestion].self, forKey: .explorationQuestions) : []
     }
 
 }
@@ -122,8 +140,14 @@ public enum V2ScheduleMarkdown {
         var planItems: [V2PlanItem] = []
         var executionSegments: [V2ExecutionSegment] = []
         var remoteRequests: [V2ScheduleRemoteRequest] = []
+        var activityTags: [V2ActivityTag] = []
+        var recurringRules: [V2RecurringRule] = []
+        var explorationQuestions: [V2ExplorationQuestion] = []
         var section: Section?
         section = nil
+        var sawActivityTagsSection = false
+        var sawRecurringRulesSection = false
+        var sawExplorationQuestionsSection = false
         var index = 0
         var ordinal = 0
 
@@ -142,6 +166,9 @@ public enum V2ScheduleMarkdown {
                 let rawVersion = try requiredText(header.attributes, key: "version")
                 guard let parsedVersion = Int(rawVersion) else {
                     throw V2ScheduleMarkdownError.invalidDocumentHeader
+                }
+                guard (1...V2ScheduleDocument.currentVersion).contains(parsedVersion) else {
+                    throw V2ScheduleMarkdownError.unsupportedVersion(parsedVersion)
                 }
                 version = parsedVersion
                 documentID = try requiredText(header.attributes, key: "id")
@@ -163,6 +190,19 @@ public enum V2ScheduleMarkdown {
                     throw V2ScheduleMarkdownError.malformedRecord("unknown section")
                 }
                 section = nextSection
+                if nextSection == .activityTags { sawActivityTagsSection = true }
+                if nextSection == .recurringRules {
+                    guard !sawRecurringRulesSection, (version ?? 0) >= 5 else {
+                        throw V2ScheduleMarkdownError.malformedRecord("duplicate or legacy recurring rule section")
+                    }
+                    sawRecurringRulesSection = true
+                }
+                if nextSection == .explorationQuestions {
+                    guard !sawExplorationQuestionsSection, version == 6 else {
+                        throw V2ScheduleMarkdownError.malformedRecord("duplicate or legacy exploration question section")
+                    }
+                    sawExplorationQuestionsSection = true
+                }
                 index += 1
                 continue
             }
@@ -182,17 +222,25 @@ public enum V2ScheduleMarkdown {
                 tasks.append(try parseTask(
                     lines: owned,
                     index: &index,
-                    ordinal: ordinal
+                    ordinal: ordinal,
+                    version: version ?? 1
                 ))
             case .plans:
                 planItems.append(try parsePlanItem(
                     lines: owned,
                     index: &index,
                     ordinal: ordinal,
-                    timeZoneIdentifier: timeZoneIdentifier ?? ""
+                    timeZoneIdentifier: timeZoneIdentifier ?? "",
+                    version: version ?? 1
                 ))
             case .requests:
                 remoteRequests.append(try parseRemoteRequest(lines: owned, index: &index, ordinal: ordinal))
+            case .recurringRules:
+                recurringRules.append(try parseRecurringRule(lines: owned, index: &index))
+            case .explorationQuestions:
+                explorationQuestions.append(try parseExplorationQuestion(lines: owned, index: &index))
+            case .activityTags:
+                activityTags.append(try parseActivityTag(lines: owned, index: &index))
             case .executions:
                 executionSegments.append(try parseExecutionSegment(
                     lines: owned,
@@ -205,6 +253,15 @@ public enum V2ScheduleMarkdown {
         guard let version, let documentID, let timeZoneIdentifier else {
             throw V2ScheduleMarkdownError.missingDocumentHeader
         }
+        if version >= 3, !sawActivityTagsSection {
+            throw V2ScheduleMarkdownError.malformedRecord("missing activity tag section")
+        }
+        if version >= 5, !sawRecurringRulesSection {
+            throw V2ScheduleMarkdownError.malformedRecord("missing recurring rule section")
+        }
+        if version >= 6, !sawExplorationQuestionsSection {
+            throw V2ScheduleMarkdownError.malformedRecord("missing exploration question section")
+        }
         var document = V2ScheduleDocument(
             version: version,
             id: documentID,
@@ -215,8 +272,12 @@ public enum V2ScheduleMarkdown {
             executionSegments: executionSegments,
             remoteRequests: remoteRequests,
             preamble: preamble,
-            postamble: postamble
+            postamble: postamble,
+            activityTags: activityTags,
+            recurringRules: recurringRules,
+            explorationQuestions: explorationQuestions
         )
+        document.version = version
         if textEncoding == "entities-v1" {
             document = mapRecordText(document) { text, _ in decodeRecordText(text) }
         }
@@ -256,16 +317,48 @@ public enum V2ScheduleMarkdown {
             lines.append("")
         }
 
+        if document.version >= 3 {
+            lines.append("## 活动标签")
+            for tag in document.activityTags {
+                lines.append("- \(tag.name) \(inlineMarker("activity-tag", activityTagAttributes(tag)))")
+                lines.append("")
+            }
+        }
+
+        if document.version >= 5 {
+            lines.append("## 每日规则")
+            for rule in document.recurringRules {
+                lines.append("- 每日规则 " + inlineMarker("recurring-rule", ["id": rule.id, "payload": try encodedMetadata(rule)]))
+                lines.append("")
+            }
+        }
+
+        if document.version >= 6 {
+            lines.append("## 探索问题")
+            for question in document.explorationQuestions {
+                lines.append("- \(question.title) \(inlineMarker("exploration-question", ["id": question.id]))")
+                appendNote(question.note, to: &lines)
+                lines.append(metadataMarker("exploration-question-meta", [
+                    "id": question.id,
+                    "updated": encodeISO(question.updatedAt),
+                    "treeRoot": question.treeRootID
+                ]))
+                lines.append("")
+            }
+        }
+
         lines.append("## 排期")
         for item in document.planItems {
             let visible = try visiblePlanValue(item, timeZoneIdentifier: document.timeZoneIdentifier)
-            lines.append("- \(visible) \(inlineMarker("plan", planAttributes(item)))")
-            lines.append(metadataMarker("plan-meta", planAttributes(item)))
+            lines.append("- \(visible) \(inlineMarker("plan", planAttributes(item, version: document.version)))")
+            if document.version >= 5 { appendNote(item.note ?? "", to: &lines) }
+            lines.append(metadataMarker("plan-meta", planAttributes(item, version: document.version)))
             lines.append("")
         }
 
         lines.append("## 执行记录")
         for segment in document.executionSegments {
+            if segment.timeCorrections != nil && document.version < 4 { throw V2ScheduleMarkdownError.unsupportedVersion(document.version) }
             let visible = visibleExecutionValue(segment)
             lines.append("- \(visible) \(inlineMarker("execution", executionAttributes(segment)))")
             appendNote(segment.note, to: &lines)
@@ -304,8 +397,27 @@ public enum V2ScheduleMarkdown {
     }
 
     public static func validate(_ document: V2ScheduleDocument) throws {
-        guard document.version == V2ScheduleDocument.currentVersion else {
+        guard (1...V2ScheduleDocument.currentVersion).contains(document.version) else {
             throw V2ScheduleMarkdownError.unsupportedVersion(document.version)
+        }
+        if !document.activityTags.isEmpty || document.tasks.contains(where: { $0.activityTag != nil || $0.activityTagRevision != nil }) {
+            guard document.version >= 3 else { throw V2ScheduleMarkdownError.unsupportedVersion(document.version) }
+        }
+        if !document.recurringRules.isEmpty || document.planItems.contains(where: { $0.dailyOccurrence != nil || $0.note != nil || $0.status == .notCompleted }) {
+            guard document.version >= 5 else { throw V2ScheduleMarkdownError.unsupportedVersion(document.version) }
+        }
+        if !document.explorationQuestions.isEmpty {
+            guard document.version >= 6 else { throw V2ScheduleMarkdownError.unsupportedVersion(document.version) }
+        }
+        for task in document.tasks {
+            if let growth = task.growth {
+                guard document.version >= 2 else { throw V2ScheduleMarkdownError.unsupportedVersion(document.version) }
+                try growth.validate()
+                if let ids = growth.initialTaskIDs,
+                   !Set(ids).isSubset(of: Set(document.tasks.map(\.id))) {
+                    throw V2ScheduleMarkdownError.invalidReference(task.id)
+                }
+            }
         }
         guard !document.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw V2ScheduleMarkdownError.invalidDocumentHeader
@@ -326,7 +438,24 @@ public enum V2ScheduleMarkdown {
         try ensureUniqueIDs(document.planItems.map(\.id), collection: "plan")
         try ensureUniqueIDs(document.executionSegments.map(\.id), collection: "execution")
 
+        try ensureUniqueIDs(document.recurringRules.map(\.id), collection: "recurring rule")
+        try ensureUniqueIDs(document.recurringRules.flatMap { ($0.versions + ($0.historicalVersions ?? [])).map(\.id) }, collection: "recurring rule version")
         try ensureUniqueIDs(document.remoteRequests.map(\.id), collection: "request")
+        try ensureUniqueIDs(document.activityTags.map(\.id), collection: "activity tag")
+        try ensureUniqueIDs(document.explorationQuestions.map(\.id), collection: "exploration question")
+        guard document.explorationQuestions.allSatisfy({ !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw V2ScheduleMarkdownError.malformedRecord("empty exploration question title")
+        }
+        var normalizedTagNames = Set<String>()
+        for tag in document.activityTags {
+            guard !tag.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !tag.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw V2ScheduleMarkdownError.malformedRecord("empty activity tag name or group")
+            }
+            guard normalizedTagNames.insert(V2ActivityTag.normalizedName(tag.name)).inserted else {
+                throw V2ScheduleMarkdownError.invalidVisibleValue("duplicate activity tag name")
+            }
+        }
         for request in document.remoteRequests {
             guard request.prompt.components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces).isEmpty == false else {
                 throw V2ScheduleMarkdownError.malformedRecord("empty request")
@@ -345,6 +474,7 @@ public enum V2ScheduleMarkdown {
         let contextIDs = Set(document.taskContexts.map(\.id))
         let taskIDs = Set(document.tasks.map(\.id))
         let planIDs = Set(document.planItems.map(\.id))
+        let activityTagIDs = Set(document.activityTags.map(\.id))
         for task in document.tasks {
             if let contextID = task.contextID, !contextIDs.contains(contextID) {
                 throw V2ScheduleMarkdownError.invalidReference("task \(task.id) context \(contextID)")
@@ -361,16 +491,65 @@ public enum V2ScheduleMarkdown {
             if let source = task.sourceReference, source.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw V2ScheduleMarkdownError.invalidReference("task \(task.id) source")
             }
+            if let assignment = task.activityTag, !activityTagIDs.contains(assignment.tagID) {
+                throw V2ScheduleMarkdownError.invalidReference("task \(task.id) activity tag \(assignment.tagID)")
+            }
+            if let revision = task.activityTagRevision,
+               revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw V2ScheduleMarkdownError.invalidAttribute("activityTagRevision")
+            }
         }
         guard !containsTaskCycle(document.tasks) else {
             throw V2ScheduleMarkdownError.invalidHierarchy("task cycle")
         }
+        for rule in document.recurringRules {
+            guard taskIDs.contains(rule.taskID), !rule.versions.isEmpty else {
+                throw V2ScheduleMarkdownError.invalidReference("recurring rule \(rule.id) task or versions")
+            }
+            let zone = try scheduleTimeZone(rule.timeZoneIdentifier)
+            for version in rule.versions + (rule.historicalVersions ?? []) {
+                guard parseDate(version.effectiveDay, timeZone: zone) != nil,
+                      !version.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw V2ScheduleMarkdownError.invalidAttribute("recurring rule version")
+                }
+            }
+        }
         for item in document.planItems {
+            if (item.status == .notCompleted || (document.version >= 5 && item.id.hasPrefix("daily:"))), item.dailyOccurrence == nil {
+                throw V2ScheduleMarkdownError.invalidReference("not completed plan lacks daily occurrence")
+            }
+            if let occurrence = item.dailyOccurrence {
+                guard let rule = document.recurringRules.first(where: { $0.id == occurrence.ruleID }),
+                      item.id == occurrence.planID, item.taskID == rule.taskID,
+                      occurrence.timeZoneIdentifier == rule.timeZoneIdentifier,
+                      let zone = TimeZone(identifier: occurrence.timeZoneIdentifier),
+                      let day = parseDate(occurrence.localDay, timeZone: zone),
+                      localDateString(item.date, timeZone: zone) == occurrence.localDay,
+                      let version = (rule.versions + (rule.historicalVersions ?? [])).first(where: { $0.id == occurrence.templateVersionID }),
+                      version.effectiveDay <= occurrence.localDay,
+                      !version.isPaused, !version.isEnded,
+                      occurrence.originalTitle == version.title, occurrence.originalNote == version.note,
+                      day <= item.date else {
+                    throw V2ScheduleMarkdownError.invalidReference("daily occurrence \(item.id)")
+                }
+            }
             if let taskID = item.taskID, !taskIDs.contains(taskID) {
                 throw V2ScheduleMarkdownError.invalidReference("plan \(item.id) task \(taskID)")
             }
         }
         for segment in document.executionSegments {
+            if segment.timeCorrections != nil && document.version < 4 { throw V2ScheduleMarkdownError.unsupportedVersion(document.version) }
+            if let history = segment.timeCorrections {
+                guard !history.isEmpty, Set(history.map(\.id)).count == history.count else { throw V2ScheduleMarkdownError.invalidAttribute("corrections") }
+                var timing = history[0].before
+                for change in history {
+                    guard timing.canAdvance(to: change.before), change.after.end.map({ $0 >= change.after.start }) ?? true else {
+                        throw V2ScheduleMarkdownError.invalidAttribute("corrections")
+                    }
+                    timing = change.after
+                }
+                guard timing.canAdvance(to: .init(segment)) else { throw V2ScheduleMarkdownError.invalidAttribute("corrections") }
+            }
             if let taskID = segment.taskID, !taskIDs.contains(taskID) {
                 throw V2ScheduleMarkdownError.invalidReference("execution \(segment.id) task \(taskID)")
             }
@@ -394,6 +573,9 @@ private extension V2ScheduleMarkdown {
         case plans = "排期"
         case executions = "执行记录"
         case requests = "云端请求"
+        case activityTags = "活动标签"
+        case recurringRules = "每日规则"
+        case explorationQuestions = "探索问题"
     }
 
     enum AttributeValue: Equatable {
@@ -437,7 +619,7 @@ private extension V2ScheduleMarkdown {
         )
     }
 
-    static func parseTask(lines: [String], index: inout Int, ordinal: Int) throws -> V2Task {
+    static func parseTask(lines: [String], index: inout Int, ordinal: Int, version: Int) throws -> V2Task {
         let row = lines[index]
         let parsedCheckbox = try parseCheckboxRow(row, keyword: "task")
         index += 1
@@ -453,6 +635,35 @@ private extension V2ScheduleMarkdown {
                     "completed", "archived", "sourceKind", "sourceKey", "sourceLocation", "sourceUpdated"
                 ]
             )
+        }
+        if version >= 3 {
+            try requireMetadataKeys(tail.attributes, keys: ["activityTag", "activityTagSource", "activityTagRevision"])
+        }
+        if case .text("")? = tail.attributes["activityTag"] {
+            throw V2ScheduleMarkdownError.invalidAttribute("activityTag")
+        }
+        if case .text("")? = tail.attributes["activityTagSource"] {
+            throw V2ScheduleMarkdownError.invalidAttribute("activityTagSource")
+        }
+        let activityTagID = try optionalText(tail.attributes, key: "activityTag")
+        let activityTagSource = try optionalText(tail.attributes, key: "activityTagSource")
+        let activityTagRevision: String?
+        switch tail.attributes["activityTagRevision"] {
+        case nil, .null:
+            activityTagRevision = nil
+        case let .text(value) where !value.isEmpty:
+            activityTagRevision = value
+        default:
+            throw V2ScheduleMarkdownError.invalidAttribute("activityTagRevision")
+        }
+        let activityTag: V2ActivityTagAssignment?
+        if let activityTagID, let activityTagSource,
+           let source = V2ActivityTagAssignment.Source(rawValue: activityTagSource) {
+            activityTag = .init(tagID: activityTagID, source: source)
+        } else if activityTagID == nil && activityTagSource == nil {
+            activityTag = nil
+        } else {
+            throw V2ScheduleMarkdownError.invalidReference("task activity tag assignment")
         }
         try ensureMetadataID(tail.attributes, expected: id, required: inlineID != nil)
         let defaultStatus: V2Task.Status = parsedCheckbox.checked ? .done : .notStarted
@@ -471,15 +682,93 @@ private extension V2ScheduleMarkdown {
             updatedAt: try dateAttribute(tail.attributes, key: "updated") ?? .distantPast,
             completedAt: try dateAttribute(tail.attributes, key: "completed"),
             archivedAt: try dateAttribute(tail.attributes, key: "archived"),
-            sourceReference: try sourceReference(tail.attributes)
+            sourceReference: try sourceReference(tail.attributes),
+            growth: try V2TaskGrowth.decode(optionalText(tail.attributes, key: "growth")),
+            activityTag: activityTag,
+            activityTagRevision: activityTagRevision
         )
+    }
+
+    static func encodedMetadata<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(value).base64EncodedString()
+    }
+
+    static func decodedMetadata<T: Decodable>(_ value: String, as type: T.Type) throws -> T {
+        guard let data = Data(base64Encoded: value) else { throw V2ScheduleMarkdownError.invalidAttribute("payload") }
+        do { return try JSONDecoder().decode(type, from: data) }
+        catch { throw V2ScheduleMarkdownError.invalidAttribute("payload") }
+    }
+
+    static func parseRecurringRule(lines: [String], index: inout Int) throws -> V2RecurringRule {
+        guard lines[index].hasPrefix("- "),
+              let marker = try parseMarker(lines[index], keyword: "recurring-rule", requireVisiblePrefix: true),
+              Set(marker.attributes.keys) == ["id", "payload"] else {
+            throw V2ScheduleMarkdownError.malformedRecord("recurring rule row")
+        }
+        let rule = try decodedMetadata(requiredText(marker.attributes, key: "payload"), as: V2RecurringRule.self)
+        guard rule.id == (try requiredText(marker.attributes, key: "id")) else {
+            throw V2ScheduleMarkdownError.invalidAttribute("recurring rule id")
+        }
+        index += 1
+        return rule
+    }
+
+    static func parseExplorationQuestion(lines: [String], index: inout Int) throws -> V2ExplorationQuestion {
+        let row = lines[index]
+        guard row.hasPrefix("- "),
+              let marker = try parseMarker(row, keyword: "exploration-question", requireVisiblePrefix: true),
+              Set(marker.attributes.keys) == ["id"] else {
+            throw V2ScheduleMarkdownError.malformedRecord("exploration question row")
+        }
+        let title = try visibleText(String(marker.visiblePrefix.dropFirst(2)), kind: "exploration question")
+        let id = try requiredText(marker.attributes, key: "id")
+        index += 1
+        let tail = try consumeTail(lines: lines, index: &index, keyword: "exploration-question-meta")
+        try requireMetadataKeys(tail.attributes, keys: ["id", "updated", "treeRoot"])
+        try ensureMetadataID(tail.attributes, expected: id, required: true)
+        guard let updatedAt = try dateAttribute(tail.attributes, key: "updated") else {
+            throw V2ScheduleMarkdownError.invalidAttribute("updated")
+        }
+        return V2ExplorationQuestion(
+            id: id,
+            title: title,
+            note: tail.note,
+            updatedAt: updatedAt,
+            treeRootID: try optionalText(tail.attributes, key: "treeRoot")
+        )
+    }
+
+    static func parseActivityTag(lines: [String], index: inout Int) throws -> V2ActivityTag {
+        let row = lines[index]
+        guard row.hasPrefix("- ") else { throw V2ScheduleMarkdownError.malformedRecord("activity tag row") }
+        guard let marker = try parseMarker(row, keyword: "activity-tag", requireVisiblePrefix: true) else {
+            throw V2ScheduleMarkdownError.malformedRecord("activity tag marker")
+        }
+        let name = try visibleText(String(marker.visiblePrefix.dropFirst(2)), kind: "activity tag")
+        let id = try requiredText(marker.attributes, key: "id")
+        let group = try requiredText(marker.attributes, key: "group")
+        guard case let .text(description)? = marker.attributes["description"] else {
+            throw V2ScheduleMarkdownError.missingAttribute("description")
+        }
+        let archivedRaw = try requiredText(marker.attributes, key: "archived")
+        let archived: Bool
+        switch archivedRaw {
+        case "true": archived = true
+        case "false": archived = false
+        default: throw V2ScheduleMarkdownError.invalidAttribute("archived")
+        }
+        index += 1
+        return V2ActivityTag(id: id, name: name, group: group, description: description, archived: archived)
     }
 
     static func parsePlanItem(
         lines: [String],
         index: inout Int,
         ordinal: Int,
-        timeZoneIdentifier: String
+        timeZoneIdentifier: String,
+        version: Int
     ) throws -> V2PlanItem {
         let row = lines[index]
         guard row.hasPrefix("- ") else { throw V2ScheduleMarkdownError.malformedRecord("plan row") }
@@ -495,16 +784,46 @@ private extension V2ScheduleMarkdown {
         if !tail.attributes.isEmpty {
             try requireMetadataKeys(tail.attributes, keys: ["id", "task", "sourceDraft", "status"])
         }
+        if version >= 5 {
+            try requireMetadataKeys(tail.attributes, keys: ["notePresent", "occurrence", "date", "start", "end"])
+        }
         try ensureMetadataID(tail.attributes, expected: id, required: inlineID != nil)
+        var date = parsedVisible.date
+        var start = parsedVisible.startAt
+        var end = parsedVisible.endAt
+        if version >= 5 {
+            let zone = try scheduleTimeZone(timeZoneIdentifier)
+            if let original = try dateAttribute(tail.attributes, key: "date"),
+               localDateString(original, timeZone: zone) == localDateString(date, timeZone: zone) { date = original }
+            func preservePrecision(_ visible: Date?, key: String) throws -> Date? {
+                guard let visible, let original = try dateAttribute(tail.attributes, key: key),
+                      localDateString(original, timeZone: zone) == localDateString(visible, timeZone: zone),
+                      localTimeString(original, timeZone: zone) == localTimeString(visible, timeZone: zone) else { return visible }
+                return original
+            }
+            start = try preservePrecision(start, key: "start")
+            end = try preservePrecision(end, key: "end")
+        }
+        let note: String?
+        if version >= 5 {
+            switch try requiredText(tail.attributes, key: "notePresent") {
+            case "true": note = tail.note
+            case "false" where !tail.hasNoteLines: note = nil
+            default: throw V2ScheduleMarkdownError.invalidAttribute("notePresent")
+            }
+        } else { note = nil }
+        let occurrence: V2DailyOccurrence? = try optionalText(tail.attributes, key: "occurrence").map { try decodedMetadata($0, as: V2DailyOccurrence.self) }
         return V2PlanItem(
             id: id,
-            date: parsedVisible.date,
-            startAt: parsedVisible.startAt,
-            endAt: parsedVisible.endAt,
+            date: date,
+            startAt: start,
+            endAt: end,
             taskID: try optionalTextAttribute(tail.attributes, key: "task"),
             title: parsedVisible.title,
             sourceDraftID: try optionalTextAttribute(tail.attributes, key: "sourceDraft"),
-            status: try enumAttribute(tail.attributes, key: "status", fallback: .planned)
+            status: try enumAttribute(tail.attributes, key: "status", fallback: .planned),
+            note: note,
+            dailyOccurrence: occurrence
         )
     }
 
@@ -537,7 +856,8 @@ private extension V2ScheduleMarkdown {
             endReason: try optionalEnumAttribute(tail.attributes, key: "endReason", as: V2ExecutionSegment.EndReason.self),
             source: try enumAttribute(tail.attributes, key: "source", fallback: .normal),
             createdFromPlanItemID: try optionalTextAttribute(tail.attributes, key: "plan"),
-            note: tail.note
+            note: tail.note,
+            timeCorrections: try V2ExecutionTimeCorrection.decode(optionalTextAttribute(tail.attributes, key: "corrections"))
         )
     }
 
@@ -1006,8 +1326,18 @@ private extension V2ScheduleMarkdown {
             result.tasks[index].title = transform(result.tasks[index].title, false)
             result.tasks[index].note = transform(result.tasks[index].note, true)
         }
+        for index in result.activityTags.indices {
+            result.activityTags[index].name = transform(result.activityTags[index].name, false)
+            result.activityTags[index].group = transform(result.activityTags[index].group, false)
+            result.activityTags[index].description = transform(result.activityTags[index].description, true)
+        }
+        for index in result.explorationQuestions.indices {
+            result.explorationQuestions[index].title = transform(result.explorationQuestions[index].title, false)
+            result.explorationQuestions[index].note = transform(result.explorationQuestions[index].note, true)
+        }
         for index in result.planItems.indices {
             result.planItems[index].title = transform(result.planItems[index].title, false)
+            result.planItems[index].note = result.planItems[index].note.map { transform($0, true) }
         }
         for index in result.executionSegments.indices {
             result.executionSegments[index].titleSnapshot = transform(result.executionSegments[index].titleSnapshot, false)
@@ -1103,17 +1433,38 @@ private extension V2ScheduleMarkdown {
             "sourceKind": task.sourceReference?.kind.rawValue,
             "sourceKey": task.sourceReference?.key,
             "sourceLocation": task.sourceReference?.location,
-            "sourceUpdated": task.sourceReference?.updatedAt.map(encodeISO)
+            "sourceUpdated": task.sourceReference?.updatedAt.map(encodeISO),
+            "growth": task.growth?.json,
+            "activityTag": task.activityTag?.tagID,
+            "activityTagSource": task.activityTag?.source.rawValue,
+            "activityTagRevision": task.activityTagRevision
         ]
     }
 
-    static func planAttributes(_ item: V2PlanItem) -> [String: String?] {
+    static func activityTagAttributes(_ tag: V2ActivityTag) -> [String: String?] {
         [
+            "id": tag.id,
+            "group": tag.group,
+            "description": tag.description,
+            "archived": tag.archived ? "true" : "false"
+        ]
+    }
+
+    static func planAttributes(_ item: V2PlanItem, version: Int) -> [String: String?] {
+        var attributes: [String: String?] = [
             "id": item.id,
             "task": item.taskID,
             "sourceDraft": item.sourceDraftID,
             "status": item.status.rawValue
         ]
+        if version >= 5 {
+            attributes["notePresent"] = item.note == nil ? "false" : "true"
+            attributes.updateValue(item.dailyOccurrence.flatMap { try? encodedMetadata($0) }, forKey: "occurrence")
+            attributes["date"] = encodeISO(item.date)
+            attributes.updateValue(item.startAt.map(encodeISO), forKey: "start")
+            attributes.updateValue(item.endAt.map(encodeISO), forKey: "end")
+        }
+        return attributes
     }
 
     static func executionAttributes(_ segment: V2ExecutionSegment) -> [String: String?] {
@@ -1123,7 +1474,8 @@ private extension V2ScheduleMarkdown {
             "task": segment.taskID,
             "endReason": segment.endReason?.rawValue,
             "source": segment.source.rawValue,
-            "plan": segment.createdFromPlanItemID
+            "plan": segment.createdFromPlanItemID,
+            "corrections": V2ExecutionTimeCorrection.encode(segment.timeCorrections)
         ]
     }
 

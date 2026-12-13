@@ -10,6 +10,7 @@ public enum V2CaptureAssetStoreError: Error, Equatable, Sendable {
     case writeFailed
     case byteCountMismatch(expected: Int, actual: Int)
     case hashMismatch(expected: String, actual: String)
+    case assetAlreadyExists
     case unableToAllocateFileName
 }
 
@@ -127,6 +128,55 @@ public struct V2CaptureAssetStore: Sendable {
         }
 
         return data
+    }
+
+    /// Atomically installs validated bytes under an existing asset identity.
+    /// A duplicate install is idempotent only when the saved bytes match exactly.
+    public func install(data: Data, for asset: V2CaptureAsset) throws -> V2CaptureAsset {
+        let targetURL = try url(for: asset)
+        guard !data.isEmpty else { throw V2CaptureAssetStoreError.emptyData }
+        guard data.count == asset.byteCount else {
+            throw V2CaptureAssetStoreError.byteCountMismatch(expected: asset.byteCount, actual: data.count)
+        }
+        let actualHash = Self.sha256(data)
+        guard actualHash.caseInsensitiveCompare(asset.sha256) == .orderedSame else {
+            throw V2CaptureAssetStoreError.hashMismatch(expected: asset.sha256, actual: actualHash)
+        }
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            do {
+                guard try self.data(for: asset) == data else { throw V2CaptureAssetStoreError.assetAlreadyExists }
+            } catch V2CaptureAssetStoreError.hashMismatch {
+                try repairValidated(data, at: targetURL)
+            } catch V2CaptureAssetStoreError.byteCountMismatch {
+                try repairValidated(data, at: targetURL)
+            }
+            return asset
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let temporaryURL = directory.appendingPathComponent(".\(UUID().uuidString).capture-sync-tmp")
+            defer { try? FileManager.default.removeItem(at: temporaryURL) }
+            try data.write(to: temporaryURL, options: [.atomic])
+            try FileManager.default.moveItem(at: temporaryURL, to: targetURL)
+            return asset
+        } catch {
+            // Another local writer may have installed the same content while staging.
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                guard (try? self.data(for: asset)) == data else { throw V2CaptureAssetStoreError.assetAlreadyExists }
+                return asset
+            }
+            throw V2CaptureAssetStoreError.writeFailed
+        }
+    }
+
+    private func repairValidated(_ data: Data, at targetURL: URL) throws {
+        // Keep the damaged bytes locally before replacing them with a verified remote copy.
+        let backup = directory.appendingPathComponent(".damaged-\(UUID().uuidString)-\(targetURL.lastPathComponent)")
+        do {
+            try FileManager.default.copyItem(at: targetURL, to: backup)
+            try data.write(to: targetURL, options: [.atomic])
+        } catch { throw V2CaptureAssetStoreError.writeFailed }
     }
 
     public func url(for asset: V2CaptureAsset) throws -> URL {

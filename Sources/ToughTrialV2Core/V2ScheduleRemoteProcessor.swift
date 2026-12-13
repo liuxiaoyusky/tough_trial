@@ -11,7 +11,8 @@ public enum V2ScheduleRemoteProcessor {
         guard let index = document.remoteRequests.firstIndex(where: { $0.status == .pending }) else { return nil }
         let request = document.remoteRequests[index]
         let snapshot = V2AppSnapshot(taskContexts: document.taskContexts, tasks: document.tasks,
-            planItems: document.planItems, executionSegments: document.executionSegments)
+            planItems: document.planItems, executionSegments: document.executionSegments,
+            activityTags: document.activityTags, recurringRules: document.recurringRules)
         let outcome = try await client.generate(.init(userText: request.prompt, snapshot: snapshot,
             referenceDate: request.createdAt == .distantPast ? date : request.createdAt,
             timeZoneIdentifier: document.timeZoneIdentifier))
@@ -27,7 +28,9 @@ public enum V2ScheduleRemoteProcessor {
             calendar.timeZone = TimeZone(identifier: document.timeZoneIdentifier)!
             let receipt = try engine.applyScheduleProposal(proposal, requestID: request.id, at: date, calendar: calendar)
             updated.tasks = engine.snapshot.tasks
+            updated.recurringRules = engine.snapshot.recurringRules
             updated.planItems = engine.snapshot.planItems
+            updated.executionSegments = engine.snapshot.executionSegments
             updated.remoteRequests[index].status = .processed
             // Report actual committed changes, never the model's unverified completion claim.
             updated.remoteRequests[index].result = receipt.changes.isEmpty

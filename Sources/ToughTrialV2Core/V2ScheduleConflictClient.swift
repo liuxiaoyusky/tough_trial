@@ -12,6 +12,12 @@ public struct V2OpenAICompatibleConflictClient<Transport: V2PlanningHTTPTranspor
         self.configuration = configuration; self.transport = transport; self.guidance = guidance
     }
     public func resolve(_ conflict: V2ScheduleSyncConflict) async throws -> V2ScheduleConflictOutcome {
+        if conflict.requiresManualReview {
+            return .clarification("探索问题和关联成长树的冲突需要逐项人工选择；内容不会发送给 AI。")
+        }
+        if conflict.conflicts.contains(where: { $0.objectType == .executionSegment && $0.field == "timeCorrections" }) {
+            return .clarification("两端都修改了同一条执行时间，需要人工核对；已保留双方记录，不会由 AI 覆盖。")
+        }
         guard configuration.endpoint.scheme == "https", configuration.endpoint.host != nil,
               configuration.endpoint.user == nil, configuration.endpoint.password == nil,
               !configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

@@ -109,23 +109,44 @@ public extension V2Engine {
         let segmentsToday = snapshot.executionSegments.filter {
             Self.overlaps($0, dayStart: dayStart, dayEnd: dayEnd, now: now)
         }
+        let plansByID = Dictionary(uniqueKeysWithValues: snapshot.planItems.map { ($0.id, $0) })
+        let segmentsByPlan = Dictionary(grouping: snapshot.executionSegments.filter { $0.createdFromPlanItemID != nil },
+                                        by: \.createdFromPlanItemID)
+        let todayByTask = Dictionary(grouping: segmentsToday, by: \.taskID)
+        let todayBySession = Dictionary(grouping: segmentsToday, by: \.logicalSessionID)
+        var planCounts: [String: Int] = [:]
+        for plan in snapshot.planItems where plan.status != .canceled {
+            if let id = plan.taskID, calendar.isDate(plan.date, inSameDayAs: dayStart) {
+                planCounts[id, default: 0] += 1
+            }
+        }
         var items = snapshot.planItems.compactMap { item -> V2TodayItemSnapshot? in
-            guard item.status != .canceled,
-                  calendar.isDate(item.date, inSameDayAs: dayStart) else {
+            let itemCalendar: Calendar
+            let itemDayStart: Date
+            let isToday: Bool
+            if let occurrence = item.dailyOccurrence {
+                var ruleCalendar = Calendar(identifier: .gregorian)
+                ruleCalendar.timeZone = TimeZone(identifier: occurrence.timeZoneIdentifier) ?? calendar.timeZone
+                itemCalendar = ruleCalendar
+                itemDayStart = ruleCalendar.startOfDay(for: date)
+                let components = ruleCalendar.dateComponents([.year, .month, .day], from: date)
+                let day = String(format: "%04d-%02d-%02d", components.year!, components.month!, components.day!)
+                isToday = occurrence.localDay == day
+            } else {
+                itemCalendar = calendar; itemDayStart = dayStart
+                isToday = calendar.isDate(item.date, inSameDayAs: dayStart)
+            }
+            let itemDayEnd = itemCalendar.date(byAdding: .day, value: 1, to: itemDayStart)!
+            guard item.status != .canceled, isToday else {
                 return nil
             }
             let task = item.taskID.flatMap { taskByID[$0] }
-            var itemSegments = segmentsToday.filter { $0.createdFromPlanItemID == item.id }
-            if itemSegments.isEmpty, let taskID = item.taskID {
-                let sameDayPlanCount = snapshot.planItems.filter {
-                    $0.status != .canceled &&
-                        $0.taskID == taskID &&
-                        calendar.isDate($0.date, inSameDayAs: dayStart)
-                }.count
-                if sameDayPlanCount == 1 {
-                    itemSegments = segmentsToday.filter {
-                        $0.taskID == taskID && $0.createdFromPlanItemID == nil
-                    }
+            var itemSegments = (segmentsByPlan[item.id] ?? []).filter {
+                Self.overlaps($0, dayStart: itemDayStart, dayEnd: itemDayEnd, now: now)
+            }
+            if item.dailyOccurrence == nil, itemSegments.isEmpty, let taskID = item.taskID {
+                if planCounts[taskID] == 1 {
+                    itemSegments = (todayByTask[taskID] ?? []).filter { $0.createdFromPlanItemID == nil }
                 }
             }
             return V2TodayItemSnapshot(
@@ -135,26 +156,21 @@ public extension V2Engine {
                 taskID: item.taskID,
                 title: item.title,
                 plannedAt: item.startAt,
-                isDone: item.status == .completed || task?.status == .done,
+                isDone: item.dailyOccurrence != nil ? item.status == .completed : item.status == .completed || task?.status == .done,
                 spentDuration: Self.duration(
                     of: itemSegments,
-                    dayStart: dayStart,
-                    dayEnd: dayEnd,
+                    dayStart: itemDayStart,
+                    dayEnd: itemDayEnd,
                     now: now
                 )
             )
         }
 
         let plannedTaskIDs = Set(items.compactMap(\.taskID))
-        let executedTaskGroups = Dictionary(
-            grouping: segmentsToday.compactMap { segment in
-                segment.taskID.map { ($0, segment) }
-            },
-            by: { $0.0 }
-        )
-        for (taskID, pairs) in executedTaskGroups where !plannedTaskIDs.contains(taskID) {
-            guard let task = taskByID[taskID], task.status != .archived else { continue }
-            let segments = pairs.map(\.1)
+        for (id, segments) in todayByTask {
+            guard let taskID = id, !plannedTaskIDs.contains(taskID) else { continue }
+            guard let task = taskByID[taskID], task.status != .archived,
+                  !snapshot.recurringRules.contains(where: { $0.taskID == taskID }) else { continue }
             items.append(
                 V2TodayItemSnapshot(
                     id: "execution-task-\(taskID)-\(Int(dayStart.timeIntervalSince1970))",
@@ -179,7 +195,7 @@ public extension V2Engine {
             by: \V2ExecutionSegment.logicalSessionID
         )
         for (sessionID, segments) in unlinkedGroups {
-            guard let latest = segments.max(by: { $0.startAt < $1.startAt }) else { continue }
+            guard let latest = segments.max(by: V2ExecutionSegment.precedes) else { continue }
             items.append(
                 V2TodayItemSnapshot(
                     id: "execution-session-\(sessionID)-\(Int(dayStart.timeIntervalSince1970))",
@@ -204,7 +220,7 @@ public extension V2Engine {
             by: \V2ExecutionSegment.logicalSessionID
         )
         let sessions = sessionGroups.compactMap { sessionID, segments -> V2ExecutionSessionSnapshot? in
-            guard let latest = segments.max(by: { $0.startAt < $1.startAt }) else { return nil }
+            guard let latest = segments.max(by: V2ExecutionSegment.precedes) else { return nil }
             let status: V2ExecutionSessionSnapshot.Status
             if latest.endAt == nil {
                 status = .running
@@ -215,10 +231,18 @@ public extension V2Engine {
             }
 
             let totalSegments: [V2ExecutionSegment]
-            if let taskID = latest.taskID {
-                totalSegments = segmentsToday.filter { $0.taskID == taskID }
+            if let planID = latest.createdFromPlanItemID,
+               let plan = plansByID[planID], let occurrence = plan.dailyOccurrence {
+                var ruleCalendar = Calendar(identifier: .gregorian)
+                ruleCalendar.timeZone = TimeZone(identifier: occurrence.timeZoneIdentifier) ?? calendar.timeZone
+                let components = ruleCalendar.dateComponents([.year, .month, .day], from: date)
+                let day = String(format: "%04d-%02d-%02d", components.year!, components.month!, components.day!)
+                if occurrence.localDay != day && latest.endAt != nil { return nil }
+                totalSegments = (segmentsByPlan[planID] ?? []).filter { Self.overlaps($0, dayStart: dayStart, dayEnd: dayEnd, now: now) }
+            } else if let taskID = latest.taskID {
+                totalSegments = todayByTask[taskID] ?? []
             } else {
-                totalSegments = segmentsToday.filter { $0.logicalSessionID == sessionID }
+                totalSegments = todayBySession[sessionID] ?? []
             }
             return V2ExecutionSessionSnapshot(
                 id: sessionID,
@@ -241,8 +265,9 @@ public extension V2Engine {
         .sorted { $0.startedAt > $1.startedAt }
 
         items.sort {
-            let lhs = $0.plannedAt ?? dayStart
-            let rhs = $1.plannedAt ?? dayStart
+            // Untimed plans belong after the timeline, not at midnight.
+            let lhs = $0.plannedAt ?? .distantFuture
+            let rhs = $1.plannedAt ?? .distantFuture
             if lhs == rhs { return $0.id < $1.id }
             return lhs < rhs
         }

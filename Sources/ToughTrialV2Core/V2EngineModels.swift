@@ -83,6 +83,10 @@ public struct V2Task: Identifiable, Codable, Equatable, Sendable {
     public var completedAt: Date?
     public var archivedAt: Date?
     public var sourceReference: V2TaskSourceReference?
+    public var growth: V2TaskGrowth?
+    public var activityTag: V2ActivityTagAssignment?
+    public var activityTagRevision: String?
+    public var activityTagSuggestion: V2ActivityTagSuggestion?
 
     public init(
         id: String,
@@ -96,7 +100,11 @@ public struct V2Task: Identifiable, Codable, Equatable, Sendable {
         updatedAt: Date,
         completedAt: Date? = nil,
         archivedAt: Date? = nil,
-        sourceReference: V2TaskSourceReference? = nil
+        sourceReference: V2TaskSourceReference? = nil,
+        growth: V2TaskGrowth? = nil,
+        activityTag: V2ActivityTagAssignment? = nil,
+        activityTagRevision: String? = nil,
+        activityTagSuggestion: V2ActivityTagSuggestion? = nil
     ) {
         self.id = id
         self.contextID = contextID
@@ -110,6 +118,10 @@ public struct V2Task: Identifiable, Codable, Equatable, Sendable {
         self.completedAt = completedAt
         self.archivedAt = archivedAt
         self.sourceReference = sourceReference
+        self.growth = growth
+        self.activityTag = activityTag
+        self.activityTagRevision = activityTagRevision
+        self.activityTagSuggestion = activityTagSuggestion
     }
 }
 
@@ -152,6 +164,7 @@ public struct V2ExecutionSegment: Identifiable, Codable, Equatable, Sendable {
     public var endReason: EndReason?
     public var source: Source
     public var createdFromPlanItemID: String?
+    public var timeCorrections: [V2ExecutionTimeCorrection]?
     public var note: String
 
     public init(
@@ -164,7 +177,8 @@ public struct V2ExecutionSegment: Identifiable, Codable, Equatable, Sendable {
         endReason: EndReason? = nil,
         source: Source,
         createdFromPlanItemID: String? = nil,
-        note: String = ""
+        note: String = "",
+        timeCorrections: [V2ExecutionTimeCorrection]? = nil
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -176,6 +190,7 @@ public struct V2ExecutionSegment: Identifiable, Codable, Equatable, Sendable {
         self.source = source
         self.createdFromPlanItemID = createdFromPlanItemID
         self.note = note
+        self.timeCorrections = timeCorrections
     }
 
     public func duration(through date: Date) -> TimeInterval {
@@ -185,6 +200,17 @@ public struct V2ExecutionSegment: Identifiable, Codable, Equatable, Sendable {
     public var logicalSessionID: String {
         sessionID ?? id
     }
+
+    /// Stable ordering for same-instant pause/finish events, including terminal markers.
+    public static func precedes(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.startAt != rhs.startAt { return lhs.startAt < rhs.startAt }
+        func rank(_ segment: Self) -> Int {
+            segment.endReason == .stopped ? 2 : (segment.endAt == nil ? 1 : 0)
+        }
+        if rank(lhs) != rank(rhs) { return rank(lhs) < rank(rhs) }
+        return lhs.id < rhs.id
+    }
+
 }
 
 public struct V2ProposedTaskChange: Identifiable, Codable, Equatable, Sendable {
@@ -292,6 +318,7 @@ public struct V2PlanItem: Identifiable, Codable, Equatable, Sendable {
         case canceled
         case convertedToExecution
         case completed
+        case notCompleted
     }
 
     public var id: String
@@ -302,6 +329,8 @@ public struct V2PlanItem: Identifiable, Codable, Equatable, Sendable {
     public var title: String
     public var sourceDraftID: String?
     public var status: Status
+    public var note: String?
+    public var dailyOccurrence: V2DailyOccurrence?
 
     public init(
         id: String,
@@ -311,7 +340,9 @@ public struct V2PlanItem: Identifiable, Codable, Equatable, Sendable {
         taskID: String? = nil,
         title: String,
         sourceDraftID: String? = nil,
-        status: Status = .planned
+        status: Status = .planned,
+        note: String? = nil,
+        dailyOccurrence: V2DailyOccurrence? = nil
     ) {
         self.id = id
         self.date = date
@@ -321,6 +352,8 @@ public struct V2PlanItem: Identifiable, Codable, Equatable, Sendable {
         self.title = title
         self.sourceDraftID = sourceDraftID
         self.status = status
+        self.note = note
+        self.dailyOccurrence = dailyOccurrence
     }
 }
 
@@ -488,6 +521,7 @@ public struct V2ScheduleReceipt: Identifiable, Codable, Equatable, Sendable {
     public var changes: [V2ScheduleChange]
     public var createdAt: Date
     public var undoneAt: Date?
+    public var executionChanges: [V2GrowthExecutionChange]?
 
     public init(
         id: String,
@@ -495,7 +529,8 @@ public struct V2ScheduleReceipt: Identifiable, Codable, Equatable, Sendable {
         summary: String,
         changes: [V2ScheduleChange],
         createdAt: Date,
-        undoneAt: Date? = nil
+        undoneAt: Date? = nil,
+        executionChanges: [V2GrowthExecutionChange]? = nil
     ) {
         self.id = id
         self.requestID = requestID
@@ -503,6 +538,7 @@ public struct V2ScheduleReceipt: Identifiable, Codable, Equatable, Sendable {
         self.changes = changes
         self.createdAt = createdAt
         self.undoneAt = undoneAt
+        self.executionChanges = executionChanges
     }
 }
 
@@ -621,7 +657,7 @@ public struct V2DreamingSuggestion: Identifiable, Codable, Equatable, Sendable {
 }
 
 public struct V2AppSnapshot: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 6
 
     public var schemaVersion: Int
     public var taskContexts: [V2TaskContext]
@@ -634,9 +670,15 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
     public var scheduleReceipts: [V2ScheduleReceipt]
     public var scheduleDocumentState: V2ScheduleDocumentState?
     public var capture: V2CaptureState
+    public var captureSyncState: V2CaptureSyncState?
     public var outbox: [V2OutboxJob]
     public var toolOperations: [V2StoredToolOperation]
     public var extensionFields: V2ExtensionFieldState
+    public var activityTags: [V2ActivityTag]
+    public var activityTagBatchReceipts: [V2ActivityTagBatchReceipt]
+    public var recurringRules: [V2RecurringRule]
+    public var explorationQuestions: [V2ExplorationQuestion]
+    public var explorationLegacyMigrationCompleted: Bool
 
     public init(
         schemaVersion: Int = V2AppSnapshot.currentSchemaVersion,
@@ -650,9 +692,15 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         scheduleReceipts: [V2ScheduleReceipt] = [],
         scheduleDocumentState: V2ScheduleDocumentState? = nil,
         capture: V2CaptureState = V2CaptureState(),
+        captureSyncState: V2CaptureSyncState? = nil,
         outbox: [V2OutboxJob] = [],
         extensionFields: V2ExtensionFieldState = .init(),
-        toolOperations: [V2StoredToolOperation] = []
+        toolOperations: [V2StoredToolOperation] = [],
+        activityTags: [V2ActivityTag] = V2ActivityTag.initial,
+        activityTagBatchReceipts: [V2ActivityTagBatchReceipt] = [],
+        recurringRules: [V2RecurringRule] = [],
+        explorationQuestions: [V2ExplorationQuestion] = [],
+        explorationLegacyMigrationCompleted: Bool = false
     ) {
         self.schemaVersion = schemaVersion
         self.taskContexts = taskContexts
@@ -665,9 +713,15 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         self.scheduleReceipts = scheduleReceipts
         self.scheduleDocumentState = scheduleDocumentState
         self.capture = capture
+        self.captureSyncState = captureSyncState
         self.outbox = outbox
         self.extensionFields = extensionFields
         self.toolOperations = toolOperations
+        self.activityTags = activityTags
+        self.activityTagBatchReceipts = activityTagBatchReceipts
+        self.recurringRules = recurringRules
+        self.explorationQuestions = explorationQuestions
+        self.explorationLegacyMigrationCompleted = explorationLegacyMigrationCompleted
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -682,9 +736,15 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         case scheduleReceipts
         case scheduleDocumentState
         case capture
+        case captureSyncState
         case outbox
         case extensionFields
         case toolOperations
+        case activityTags
+        case activityTagBatchReceipts
+        case recurringRules
+        case explorationQuestions
+        case explorationLegacyMigrationCompleted
     }
 
     public init(from decoder: Decoder) throws {
@@ -701,9 +761,15 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         recallEntries = try container.decode([V2RecallEntry].self, forKey: .recallEntries)
         dreamingSuggestions = try container.decode([V2DreamingSuggestion].self, forKey: .dreamingSuggestions)
         capture = try container.decodeIfPresent(V2CaptureState.self, forKey: .capture) ?? V2CaptureState()
+        captureSyncState = try container.decodeIfPresent(V2CaptureSyncState.self, forKey: .captureSyncState)
         outbox = try container.decodeIfPresent([V2OutboxJob].self, forKey: .outbox) ?? []
         toolOperations = try container.decodeIfPresent([V2StoredToolOperation].self, forKey: .toolOperations) ?? []
         extensionFields = try container.decodeIfPresent(V2ExtensionFieldState.self, forKey: .extensionFields) ?? .init()
+        activityTags = try container.decodeIfPresent([V2ActivityTag].self, forKey: .activityTags) ?? V2ActivityTag.initial
+        activityTagBatchReceipts = try container.decodeIfPresent([V2ActivityTagBatchReceipt].self, forKey: .activityTagBatchReceipts) ?? []
+        recurringRules = try container.decodeIfPresent([V2RecurringRule].self, forKey: .recurringRules) ?? []
+        explorationQuestions = schemaVersion >= 6 ? try container.decode([V2ExplorationQuestion].self, forKey: .explorationQuestions) : []
+        explorationLegacyMigrationCompleted = try container.decodeIfPresent(Bool.self, forKey: .explorationLegacyMigrationCompleted) ?? false
         guard capture.schemaVersion == 1, capture.finance?.schemaVersion == nil || capture.finance?.schemaVersion == 1 else { throw V2CaptureError.invalidSchema }
         scheduleDocumentState = try container.decodeIfPresent(V2ScheduleDocumentState.self, forKey: .scheduleDocumentState)
         scheduleReceipts = try container.decodeIfPresent(
@@ -724,9 +790,15 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         try container.encode(dreamingSuggestions, forKey: .dreamingSuggestions)
         try container.encode(scheduleReceipts, forKey: .scheduleReceipts)
         try container.encode(capture, forKey: .capture)
+        try container.encodeIfPresent(captureSyncState, forKey: .captureSyncState)
         try container.encode(outbox, forKey: .outbox)
         try container.encode(extensionFields, forKey: .extensionFields)
         try container.encode(toolOperations, forKey: .toolOperations)
+        try container.encode(activityTags, forKey: .activityTags)
+        try container.encode(activityTagBatchReceipts, forKey: .activityTagBatchReceipts)
+        try container.encode(recurringRules, forKey: .recurringRules)
+        try container.encode(explorationQuestions, forKey: .explorationQuestions)
+        try container.encode(explorationLegacyMigrationCompleted, forKey: .explorationLegacyMigrationCompleted)
         try container.encodeIfPresent(scheduleDocumentState, forKey: .scheduleDocumentState)
     }
 

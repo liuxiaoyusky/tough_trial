@@ -16,7 +16,7 @@ final class V2OutboxTests: XCTestCase {
         try old.write(to: url)
         let store = V2JSONSnapshotStore(fileURL: url)
         let migrated = try store.load()
-        XCTAssertEqual(migrated.schemaVersion, 2)
+        XCTAssertEqual(migrated.schemaVersion, V2AppSnapshot.currentSchemaVersion)
         XCTAssertEqual(try Data(contentsOf: url.appendingPathExtension("schema-1.backup")), old)
         XCTAssertEqual(try store.load(), migrated)
     }

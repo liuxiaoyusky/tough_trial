@@ -8,6 +8,62 @@ public struct V2ScheduleConflictResolution: Codable, Equatable, Sendable {
     public init(id: String, choice: Choice, text: String? = nil) { self.id = id; self.choice = choice; self.text = text }
 }
 
+public extension V2ScheduleSyncConflict {
+    /// Exploration questions and the growth-tree branch linked to them always
+    /// require the user to choose each side explicitly. None of these fields
+    /// should be sent to an AI conflict resolver.
+    var requiresManualReview: Bool {
+        let documents = [base, local, remote]
+        let linkedRootIDs = Set(documents.flatMap(\.explorationQuestions).compactMap(\.treeRootID))
+        var linkedTaskIDs = linkedRootIDs
+        var linkedContextIDs = Set<String>()
+        var linkedPlanIDs = Set<String>()
+
+        for document in documents {
+            for task in document.tasks where linkedRootIDs.contains(task.id) {
+                linkedContextIDs.insert(task.contextID ?? "")
+                linkedTaskIDs.formUnion(task.growth?.initialTaskIDs ?? [])
+            }
+        }
+        linkedContextIDs.remove("")
+
+        for document in documents {
+            var changed = true
+            while changed {
+                changed = false
+                for task in document.tasks where task.parentID.map(linkedTaskIDs.contains) == true {
+                    if linkedTaskIDs.insert(task.id).inserted { changed = true }
+                }
+            }
+            for plan in document.planItems where plan.taskID.map(linkedTaskIDs.contains) == true {
+                linkedPlanIDs.insert(plan.id)
+            }
+        }
+
+        let linkedExecutionIDs = Set(documents.flatMap(\.executionSegments).compactMap { segment in
+            (segment.taskID.map(linkedTaskIDs.contains) == true
+                || segment.createdFromPlanItemID.map(linkedPlanIDs.contains) == true) ? segment.id : nil
+        })
+
+        return conflicts.contains { item in
+            switch item.objectType {
+            case .explorationQuestion:
+                true
+            case .task:
+                linkedTaskIDs.contains(item.objectID)
+            case .context:
+                linkedContextIDs.contains(item.objectID)
+            case .planItem:
+                linkedPlanIDs.contains(item.objectID)
+            case .executionSegment:
+                linkedExecutionIDs.contains(item.objectID)
+            default:
+                false
+            }
+        }
+    }
+}
+
 public enum V2ScheduleConflictOutcome: Equatable, Sendable {
     case resolution([V2ScheduleConflictResolution])
     case clarification(String)
@@ -26,6 +82,7 @@ public enum V2ScheduleConflictResolutionError: Error, LocalizedError, Sendable {
 
 public enum V2ScheduleConflictResolver {
     public static func allowedChoices(for item: V2ScheduleConflict, in conflict: V2ScheduleSyncConflict) -> [V2ScheduleConflictResolution.Choice] {
+        if item.objectType == .executionSegment && item.field == "timeCorrections" { return [] }
         if item.objectType == .executionSegment,
            let original = conflict.base.executionSegments.first(where: { $0.id == item.objectID }),
            item.field != "note", (original.endAt != nil || !["endAt", "endReason"].contains(item.field)) {
@@ -63,7 +120,9 @@ public enum V2ScheduleConflictResolver {
             try patch(item, value: value, document: &object)
         }
         do {
-            let document = try JSONDecoder().decode(V2ScheduleDocument.self, from: JSONSerialization.data(withJSONObject: object))
+            let decoded = try JSONDecoder().decode(V2ScheduleDocument.self, from: JSONSerialization.data(withJSONObject: object))
+            let document = V2ScheduleMerge.preservingOccurrenceVersions(in: decoded,
+                from: [conflict.base, conflict.local, conflict.remote])
             try V2Engine.validateDocumentPlacement(document)
             let protected = try V2ScheduleMerge.merge(base: conflict.local, local: conflict.local, remote: document)
             guard protected.conflicts.isEmpty else { throw V2ScheduleConflictResolutionError.invalidCandidate }
@@ -85,10 +144,35 @@ public enum V2ScheduleConflictResolver {
         switch item.objectType {
         case .context: collection = "taskContexts"
         case .task: collection = "tasks"
+        case .activityTag: collection = "activityTags"
+        case .recurringRule: collection = "recurringRules"
+        case .explorationQuestion: collection = "explorationQuestions"
         case .planItem: collection = "planItems"
         case .executionSegment: collection = "executionSegments"
         case .remoteRequest: collection = "remoteRequests"
         default: throw V2ScheduleConflictResolutionError.invalidChoice
+        }
+        if (item.objectType == .activityTag && item.field == "presence")
+            || (item.objectType == .explorationQuestion && item.field == "presence")
+            || item.objectType == .recurringRule {
+            guard var rows = document[collection] as? [[String: Any]] else {
+                throw V2ScheduleConflictResolutionError.invalidChoice
+            }
+            if case .null = value {
+                rows.removeAll { $0["id"] as? String == item.objectID }
+            } else if case let .string(json) = value,
+                      let row = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                      row["id"] as? String == item.objectID {
+                if let index = rows.firstIndex(where: { $0["id"] as? String == item.objectID }) {
+                    rows[index] = row
+                } else {
+                    rows.append(row)
+                }
+            } else {
+                throw V2ScheduleConflictResolutionError.invalidChoice
+            }
+            document[collection] = rows
+            return
         }
         guard var rows = document[collection] as? [[String: Any]],
               let index = rows.firstIndex(where: { $0["id"] as? String == item.objectID }) else { throw V2ScheduleConflictResolutionError.invalidChoice }
@@ -96,6 +180,31 @@ public enum V2ScheduleConflictResolver {
             guard case let .string(json) = value, let row = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                   row["id"] as? String == item.objectID else { throw V2ScheduleConflictResolutionError.invalidChoice }
             rows[index] = row
+        } else if item.objectType == .task, item.field == "growth" {
+            if case .null = value { rows[index]["growth"] = NSNull() }
+            else if case let .string(json) = value, let metadata = try V2TaskGrowth.decode(json) {
+                rows[index]["growth"] = try JSONSerialization.jsonObject(with: Data(metadata.json.utf8))
+            } else { throw V2ScheduleConflictResolutionError.invalidChoice }
+        } else if item.objectType == .task, item.field == "activityTag" {
+            if case .null = value {
+                rows[index]["activityTag"] = NSNull()
+                rows[index]["activityTagRevision"] = NSNull()
+            } else if case let .string(json) = value,
+                      let state = try? JSONDecoder().decode(V2ActivityTagTaskState.self, from: Data(json.utf8)) {
+                if let assignment = state.assignment {
+                    rows[index]["activityTag"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(assignment))
+                } else {
+                    rows[index]["activityTag"] = NSNull()
+                }
+                if let revision = state.revision { rows[index]["activityTagRevision"] = revision }
+                else { rows[index]["activityTagRevision"] = NSNull() }
+            } else { throw V2ScheduleConflictResolutionError.invalidChoice }
+        } else if item.objectType == .planItem, item.field == "dailyOccurrence" {
+            if case .null = value { rows[index]["dailyOccurrence"] = NSNull() }
+            else if case let .string(json) = value,
+                    let metadata = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
+                rows[index]["dailyOccurrence"] = metadata
+            } else { throw V2ScheduleConflictResolutionError.invalidChoice }
         } else if item.field.hasPrefix("source.") {
             let field = String(item.field.dropFirst("source.".count))
             var source = rows[index]["sourceReference"] as? [String: Any] ?? [:]
@@ -148,6 +257,9 @@ public extension V2Engine {
             state.versions.append(.init(id: conflict.id, createdAt: date, source: .conflictResolution, before: conflict.local, after: resolved))
             state.versions = Array(state.versions.suffix(20))
             state.document = resolved
+            if github.lastSuccessfulDocument == nil, github.lastSyncedAt != nil {
+                github.lastSuccessfulDocument = github.baseline
+            }
             github.baseline = conflict.remote
             github.sha = conflict.remoteSHA
             github.conflict = nil
@@ -156,8 +268,11 @@ public extension V2Engine {
             state.github = github
             next.taskContexts = resolved.taskContexts
             next.tasks = resolved.tasks
+            next.activityTags = resolved.activityTags
+            next.recurringRules = resolved.recurringRules
             next.planItems = resolved.planItems
             next.executionSegments = resolved.executionSegments
+            next.explorationQuestions = resolved.explorationQuestions
             next.scheduleDocumentState = state
         }
     }

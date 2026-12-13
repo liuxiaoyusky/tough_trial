@@ -99,14 +99,14 @@ public struct V2GitHubScheduleClient<Transport: V2PlanningHTTPTransport>: Sendab
     private func baseRequest() throws -> URLRequest {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
         func validName(_ value: String) -> Bool {
-            !value.isEmpty && value != "." && value != ".." && value.unicodeScalars.allSatisfy(allowed.contains)
+            !value.isEmpty && value != "." && value != ".." && value.unicodeScalars.allSatisfy { allowed.contains($0) }
         }
         let parts = location.path.split(separator: "/", omittingEmptySubsequences: false)
         guard validName(location.owner), validName(location.repository),
-              !location.branch.isEmpty, !location.branch.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              !location.branch.isEmpty, location.branch.rangeOfCharacter(from: .controlCharacters) == nil,
               location.branch == location.branch.trimmingCharacters(in: .whitespacesAndNewlines),
               !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-              !location.path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              location.path.rangeOfCharacter(from: .controlCharacters) == nil,
               ["md", "markdown"].contains((location.path as NSString).pathExtension.lowercased()),
               parts.first != ".github", parts.first != ".git" else { throw V2GitHubScheduleError.invalidLocation }
         let credential = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -131,7 +131,7 @@ public struct V2GitHubScheduleClient<Transport: V2PlanningHTTPTransport>: Sendab
         }
         switch response.statusCode {
         case 200, 201: break
-        case 401, 403: throw V2GitHubScheduleError.unauthorized
+        case 401: throw V2GitHubScheduleError.unauthorized
         case 404: throw V2GitHubScheduleError.notFound
         case 409: throw V2GitHubScheduleError.conflict
         default: throw V2GitHubScheduleError.requestFailed(response.statusCode)

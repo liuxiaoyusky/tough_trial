@@ -47,6 +47,9 @@ public struct V2ScheduleConflict: Codable, Equatable, Identifiable, Sendable {
         case planItem
         case executionSegment
         case remoteRequest
+        case activityTag
+        case recurringRule
+        case explorationQuestion
         case preamble
         case postamble
     }
@@ -96,24 +99,34 @@ public enum V2ScheduleMergeError: Error, Equatable, Sendable {
 
 public enum V2ScheduleMerge {
     public static func merge(
-        base: V2ScheduleDocument,
-        local: V2ScheduleDocument,
-        remote: V2ScheduleDocument
+        base rawBase: V2ScheduleDocument,
+        local rawLocal: V2ScheduleDocument,
+        remote rawRemote: V2ScheduleDocument
     ) throws -> V2ScheduleMergeResult {
         do {
-            try V2ScheduleMarkdown.validate(base)
-            try V2ScheduleMarkdown.validate(local)
-            try V2ScheduleMarkdown.validate(remote)
+            try V2ScheduleMarkdown.validate(rawBase)
+            try V2ScheduleMarkdown.validate(rawLocal)
+            try V2ScheduleMarkdown.validate(rawRemote)
         } catch {
             throw V2ScheduleMergeError.invalidDocument(String(describing: error))
         }
-        guard base.id == local.id, base.id == remote.id else {
+        guard rawBase.id == rawLocal.id, rawBase.id == rawRemote.id else {
             throw V2ScheduleMergeError.differentDocumentID(
-                base: base.id,
-                local: local.id,
-                remote: remote.id
+                base: rawBase.id,
+                local: rawLocal.id,
+                remote: rawRemote.id
             )
         }
+
+        // Versions 1 and 2 predate the activity-tag catalog. A missing section
+        // means "not represented", so inherit the merge base catalog rather
+        // than interpreting the missing rows as deletions. When the base is also
+        // legacy, seed its missing catalog with the initial defaults.
+        let base = mergeCompatibleDocument(rawBase, missingCatalog: V2ActivityTag.initial, missingRules: [], missingPlans: [], missingQuestions: [])
+        let local = mergeCompatibleDocument(rawLocal, missingCatalog: base.activityTags, missingRules: base.recurringRules,
+            missingPlans: base.planItems, missingQuestions: base.explorationQuestions)
+        let remote = mergeCompatibleDocument(rawRemote, missingCatalog: base.activityTags, missingRules: base.recurringRules,
+            missingPlans: base.planItems, missingQuestions: base.explorationQuestions)
 
         var conflicts: [V2ScheduleConflict] = []
         let timeZone = mergedScalar(
@@ -148,6 +161,18 @@ public enum V2ScheduleMerge {
             remote: remote.taskContexts,
             conflicts: &conflicts
         )
+        let mergedActivityTags = mergeActivityTags(
+            base: base.activityTags,
+            local: local.activityTags,
+            remote: remote.activityTags,
+            conflicts: &conflicts
+        )
+        let mergedExplorationQuestions = mergeExplorationQuestions(
+            base: base.explorationQuestions,
+            local: local.explorationQuestions,
+            remote: remote.explorationQuestions,
+            conflicts: &conflicts
+        )
         let mergedTasks = mergeTasks(
             base: base.tasks,
             local: local.tasks,
@@ -167,8 +192,8 @@ public enum V2ScheduleMerge {
             conflicts: &conflicts
         )
 
-        let merged = V2ScheduleDocument(
-            version: base.version,
+        var merged = V2ScheduleDocument(
+            version: max(base.version, local.version, remote.version),
             id: base.id,
             timeZoneIdentifier: stringValue(timeZone) ?? local.timeZoneIdentifier,
             taskContexts: mergedContexts,
@@ -177,14 +202,48 @@ public enum V2ScheduleMerge {
             executionSegments: mergedExecutions,
             remoteRequests: try mergeRequests(base: base.remoteRequests, local: local.remoteRequests, remote: remote.remoteRequests, conflicts: &conflicts),
             preamble: preamble,
-            postamble: postamble
+            postamble: postamble,
+            activityTags: mergedActivityTags,
+            recurringRules: try mergeRules(base: base.recurringRules, local: local.recurringRules, remote: remote.recurringRules, conflicts: &conflicts),
+            explorationQuestions: mergedExplorationQuestions
         )
+        merged = preservingOccurrenceVersions(in: merged, from: [base, local, remote])
         do {
             try V2ScheduleMarkdown.validate(merged)
         } catch {
             throw V2ScheduleMergeError.invalidDocument(String(describing: error))
         }
         return V2ScheduleMergeResult(document: merged, conflicts: conflicts)
+    }
+}
+
+extension V2ScheduleMerge {
+    /// Keep templates required by retained occurrence snapshots without changing the chosen future rule.
+    static func preservingOccurrenceVersions(in document: V2ScheduleDocument,
+                                              from sources: [V2ScheduleDocument]) -> V2ScheduleDocument {
+        var result = document
+        for index in result.recurringRules.indices {
+            let rule = result.recurringRules[index]
+            let activeIDs = Set(rule.versions.map(\.id))
+            var history = (rule.historicalVersions ?? []).filter { !activeIDs.contains($0.id) }
+            var knownIDs = activeIDs.union(history.map(\.id))
+            for plan in result.planItems {
+                guard let origin = plan.dailyOccurrence, origin.ruleID == rule.id,
+                      !knownIDs.contains(origin.templateVersionID) else { continue }
+                let candidates = sources.flatMap { source in
+                    source.recurringRules.filter { $0.id == rule.id && $0.taskID == rule.taskID && $0.timeZoneIdentifier == rule.timeZoneIdentifier }
+                        .flatMap { $0.versions + ($0.historicalVersions ?? []) }
+                }
+                if let version = candidates.first(where: {
+                    $0.id == origin.templateVersionID && $0.title == origin.originalTitle && $0.note == origin.originalNote
+                }) {
+                    history.append(version)
+                    knownIDs.insert(version.id)
+                }
+            }
+            result.recurringRules[index].historicalVersions = history.isEmpty ? nil : history.sorted { $0.id < $1.id }
+        }
+        return result
     }
 }
 
@@ -213,6 +272,141 @@ private extension V2ScheduleMerge {
         }
     }
 
+    static func mergeActivityTags(
+        base: [V2ActivityTag],
+        local: [V2ActivityTag],
+        remote: [V2ActivityTag],
+        conflicts: inout [V2ScheduleConflict]
+    ) -> [V2ActivityTag] {
+        mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
+            let b = base.first { $0.id == id }
+            let l = local.first { $0.id == id }
+            let r = remote.first { $0.id == id }
+            guard let b else {
+                guard let l else { return r }
+                guard let r else { return l }
+                return mergeActivityTagFields(id: id, base: nil, local: l, remote: r, conflicts: &conflicts)
+            }
+            guard let l else {
+                guard let r else { return nil }
+                guard r != b else { return nil }
+                conflicts.append(.init(objectType: .activityTag, objectID: id, field: "presence",
+                    base: activityTagRecord(b), local: .null, remote: activityTagRecord(r)))
+                return nil
+            }
+            guard let r else {
+                guard l != b else { return nil }
+                conflicts.append(.init(objectType: .activityTag, objectID: id, field: "presence",
+                    base: activityTagRecord(b), local: activityTagRecord(l), remote: .null))
+                return l
+            }
+            return mergeActivityTagFields(id: id, base: b, local: l, remote: r, conflicts: &conflicts)
+        }
+    }
+
+    static func mergeExplorationQuestions(
+        base: [V2ExplorationQuestion],
+        local: [V2ExplorationQuestion],
+        remote: [V2ExplorationQuestion],
+        conflicts: inout [V2ScheduleConflict]
+    ) -> [V2ExplorationQuestion] {
+        mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
+            let b = base.first { $0.id == id }
+            let l = local.first { $0.id == id }
+            let r = remote.first { $0.id == id }
+            guard let b else {
+                guard let l else { return r }
+                guard let r else { return l }
+                return mergeExplorationQuestionFields(id: id, base: nil, local: l, remote: r, conflicts: &conflicts)
+            }
+            guard let l else {
+                guard let r else { return nil }
+                guard r != b else { return nil }
+                conflicts.append(.init(objectType: .explorationQuestion, objectID: id, field: "presence",
+                    base: explorationQuestionRecord(b), local: .null, remote: explorationQuestionRecord(r)))
+                return nil
+            }
+            guard let r else {
+                guard l != b else { return nil }
+                conflicts.append(.init(objectType: .explorationQuestion, objectID: id, field: "presence",
+                    base: explorationQuestionRecord(b), local: explorationQuestionRecord(l), remote: .null))
+                return l
+            }
+            return mergeExplorationQuestionFields(id: id, base: b, local: l, remote: r, conflicts: &conflicts)
+        }
+    }
+
+    static func mergeCompatibleDocument(
+        _ document: V2ScheduleDocument,
+        missingCatalog: [V2ActivityTag],
+        missingRules: [V2RecurringRule],
+        missingPlans: [V2PlanItem],
+        missingQuestions: [V2ExplorationQuestion]
+    ) -> V2ScheduleDocument {
+        var compatible = document
+        if document.version < 3 {
+            compatible.version = 3
+            compatible.activityTags = missingCatalog
+        }
+        if document.version < 5 {
+            compatible.recurringRules = missingRules
+            for index in compatible.planItems.indices {
+                guard let original = missingPlans.first(where: { $0.id == compatible.planItems[index].id }) else { continue }
+                compatible.planItems[index].note = original.note
+                compatible.planItems[index].dailyOccurrence = original.dailyOccurrence
+            }
+            if !missingRules.isEmpty || compatible.planItems.contains(where: { $0.note != nil || $0.dailyOccurrence != nil }) {
+                compatible.version = 5
+            }
+        }
+        if document.version < 6 && compatible.explorationQuestions.isEmpty {
+            compatible.explorationQuestions = missingQuestions
+        }
+        return compatible
+    }
+
+    static func record<T: Encodable>(_ value: T?) throws -> V2SchedulePrimitive {
+        guard let value else { return .null }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return .string(String(decoding: try encoder.encode(value), as: UTF8.self))
+    }
+
+    static func decodeRecord<T: Decodable>(_ value: V2SchedulePrimitive?, as type: T.Type) -> T? {
+        guard case let .string(json) = value else { return nil }
+        return try? JSONDecoder().decode(type, from: Data(json.utf8))
+    }
+
+    static func mergeRules(base: [V2RecurringRule], local: [V2RecurringRule], remote: [V2RecurringRule],
+                           conflicts: inout [V2ScheduleConflict]) throws -> [V2RecurringRule] {
+        try mergeIDs(base: base.map(\.id), local: local.map(\.id), remote: remote.map(\.id)).compactMap { id in
+            let b = base.first { $0.id == id }
+            // Missing rows retain the base, as tasks and plans do. Ending is an explicit version,
+            // so local recovery or an omitted row cannot orphan a preserved daily occurrence.
+            let l = local.first { $0.id == id } ?? b
+            let r = remote.first { $0.id == id } ?? b
+            let value = mergedScalar(base: try record(b), local: try record(l), remote: try record(r),
+                objectType: .recurringRule, objectID: id, field: "rule", conflicts: &conflicts)
+            return decodeRecord(value, as: V2RecurringRule.self)
+        }
+    }
+
+    static func explorationQuestionRecord(_ question: V2ExplorationQuestion?) -> V2SchedulePrimitive {
+        guard let question else { return .null }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(question) else { return .null }
+        return .string(String(decoding: data, as: UTF8.self))
+    }
+
+    static func activityTagRecord(_ tag: V2ActivityTag?) -> V2SchedulePrimitive {
+        guard let tag else { return .null }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(tag) else { return .null }
+        return .string(String(decoding: data, as: UTF8.self))
+    }
+
     static func mergeTasks(
         base: [V2Task],
         local: [V2Task],
@@ -225,6 +419,7 @@ private extension V2ScheduleMerge {
             let r = remote.first { $0.id == id }
             guard let candidate = mergePresence(base: b, local: l, remote: r) else { return nil }
             guard let localCandidate = l, let remoteCandidate = r else { return candidate }
+            if b == nil, let combined = mergeConcurrentGrowthCreation(localCandidate, remoteCandidate) { return combined }
             return mergeTaskFields(
                 id: id,
                 base: b,
@@ -247,9 +442,24 @@ private extension V2ScheduleMerge {
             let r = remote.first { $0.id == id }
             guard let candidate = mergePresence(base: b, local: l, remote: r) else { return nil }
             guard let localCandidate = l, let remoteCandidate = r else { return candidate }
+            var planBase = b
+            if planBase == nil, let origin = localCandidate.dailyOccurrence,
+               origin == remoteCandidate.dailyOccurrence,
+               localCandidate.taskID == remoteCandidate.taskID,
+               let zone = TimeZone(identifier: origin.timeZoneIdentifier) {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.calendar = Calendar(identifier: .gregorian)
+                formatter.timeZone = zone
+                formatter.dateFormat = "yyyy-MM-dd"
+                if let date = formatter.date(from: origin.localDay) {
+                    planBase = V2PlanItem(id: origin.planID, date: date, taskID: localCandidate.taskID,
+                        title: origin.originalTitle, note: origin.originalNote, dailyOccurrence: origin)
+                }
+            }
             return mergePlanFields(
                 id: id,
-                base: b,
+                base: planBase,
                 local: localCandidate,
                 remote: remoteCandidate,
                 conflicts: &conflicts
@@ -317,12 +527,45 @@ private extension V2ScheduleMerge {
     }
 
     static func mergeIDs(base: [String], local: [String], remote: [String]) -> [String] {
+        let ordered: [String]
+        if local == remote || remote == base {
+            ordered = local + base
+        } else if local == base {
+            ordered = remote + base
+        } else {
+            // Concurrent additions need the same order regardless of which device merges.
+            ordered = base + Set(local + remote).subtracting(base).sorted()
+        }
         var seen = Set<String>()
         var result: [String] = []
-        for id in base + local + remote where seen.insert(id).inserted {
+        for id in ordered where seen.insert(id).inserted {
             result.append(id)
         }
         return result
+    }
+
+    static func mergeExplorationQuestionFields(
+        id: String,
+        base: V2ExplorationQuestion?,
+        local: V2ExplorationQuestion,
+        remote: V2ExplorationQuestion,
+        conflicts: inout [V2ScheduleConflict]
+    ) -> V2ExplorationQuestion {
+        let values = mergeFields(
+            base: base.map(explorationQuestionValues) ?? [:],
+            local: explorationQuestionValues(local),
+            remote: explorationQuestionValues(remote),
+            objectType: .explorationQuestion,
+            objectID: id,
+            conflicts: &conflicts
+        )
+        return V2ExplorationQuestion(
+            id: id,
+            title: stringValue(values["title"]) ?? local.title,
+            note: stringValue(values["note"]) ?? "",
+            updatedAt: dateValue(values["updatedAt"], fallback: local.updatedAt),
+            treeRootID: stringValue(values["treeRootID"])
+        )
     }
 
     static func mergeContextFields(
@@ -349,6 +592,18 @@ private extension V2ScheduleMerge {
             updatedAt: dateValue(values["updatedAt"], fallback: local.updatedAt),
             archivedAt: optionalDateValue(values["archivedAt"])
         )
+    }
+
+    static func mergeConcurrentGrowthCreation(_ local: V2Task, _ remote: V2Task) -> V2Task? {
+        guard let growth = local.growth, remote.growth == growth else { return nil }
+        var comparableLocal = local
+        comparableLocal.createdAt = remote.createdAt
+        comparableLocal.updatedAt = remote.updatedAt
+        guard comparableLocal == remote else { return nil }
+        var merged = local
+        merged.createdAt = min(local.createdAt, remote.createdAt)
+        merged.updatedAt = max(local.updatedAt, remote.updatedAt)
+        return merged
     }
 
     static func mergeTaskFields(
@@ -379,6 +634,7 @@ private extension V2ScheduleMerge {
         } else {
             source = nil
         }
+        let activityTagState = decodeActivityTagState(values["activityTag"])
         return V2Task(
             id: id,
             contextID: stringValue(values["contextID"]),
@@ -391,7 +647,35 @@ private extension V2ScheduleMerge {
             updatedAt: dateValue(values["updatedAt"], fallback: local.updatedAt),
             completedAt: optionalDateValue(values["completedAt"]),
             archivedAt: optionalDateValue(values["archivedAt"]),
-            sourceReference: source
+            sourceReference: source,
+            growth: try? V2TaskGrowth.decode(stringValue(values["growth"])),
+            activityTag: activityTagState?.assignment,
+            activityTagRevision: activityTagState?.revision,
+            activityTagSuggestion: local.activityTagSuggestion
+        )
+    }
+
+    static func mergeActivityTagFields(
+        id: String,
+        base: V2ActivityTag?,
+        local: V2ActivityTag,
+        remote: V2ActivityTag,
+        conflicts: inout [V2ScheduleConflict]
+    ) -> V2ActivityTag {
+        let values = mergeFields(
+            base: base.map(activityTagValues) ?? [:],
+            local: activityTagValues(local),
+            remote: activityTagValues(remote),
+            objectType: .activityTag,
+            objectID: id,
+            conflicts: &conflicts
+        )
+        return V2ActivityTag(
+            id: id,
+            name: stringValue(values["name"]) ?? local.name,
+            group: stringValue(values["group"]) ?? local.group,
+            description: stringValue(values["description"]) ?? local.description,
+            archived: booleanValue(values["archived"]) ?? local.archived
         )
     }
 
@@ -418,7 +702,9 @@ private extension V2ScheduleMerge {
             taskID: stringValue(values["taskID"]),
             title: stringValue(values["title"]) ?? local.title,
             sourceDraftID: stringValue(values["sourceDraftID"]),
-            status: enumValue(values["status"], as: V2PlanItem.Status.self) ?? local.status
+            status: enumValue(values["status"], as: V2PlanItem.Status.self) ?? local.status,
+            note: stringValue(values["note"]),
+            dailyOccurrence: decodeRecord(values["dailyOccurrence"], as: V2DailyOccurrence.self)
         )
     }
 
@@ -429,6 +715,40 @@ private extension V2ScheduleMerge {
         remote: V2ExecutionSegment,
         conflicts: inout [V2ScheduleConflict]
     ) -> V2ExecutionSegment {
+        // User corrections travel with their audit chain. Merge the whole interval,
+        // never combine a start from one device with an end from the other.
+        if let base, V2ExecutionTimeCorrection.authorizes(local, from: base) || V2ExecutionTimeCorrection.authorizes(remote, from: base) {
+            func sameTiming(_ a: V2ExecutionSegment, _ b: V2ExecutionSegment) -> Bool {
+                V2ExecutionTimeCorrection.Timing(a).matches(.init(b)) && a.timeCorrections == b.timeCorrections
+            }
+            var chosen: V2ExecutionSegment
+            if sameTiming(local, remote) { chosen = local }
+            else if sameTiming(local, base), V2ExecutionTimeCorrection.authorizes(remote, from: base) { chosen = remote }
+            else if sameTiming(remote, base), V2ExecutionTimeCorrection.authorizes(local, from: base) { chosen = local }
+            else {
+                chosen = base
+                func description(_ s: V2ExecutionSegment) -> V2SchedulePrimitive {
+                    .string(s.id + ": " + encodeISO(s.startAt) + " → " + (s.endAt.map(encodeISO) ?? "仍在计时")
+                        + "；修正于 " + (s.timeCorrections?.last.map { encodeISO($0.correctedAt) } ?? "未修正"))
+                }
+                conflicts.append(.init(objectType: .executionSegment, objectID: id, field: "timeCorrections",
+                    base: description(base), local: description(local), remote: description(remote)))
+            }
+            // A correction may not smuggle an identity change from the other side.
+            for candidate in [local, remote] {
+                if candidate.taskID != base.taskID || candidate.sessionID != base.sessionID || candidate.titleSnapshot != base.titleSnapshot
+                    || candidate.source != base.source || candidate.createdFromPlanItemID != base.createdFromPlanItemID {
+                    conflicts.append(.init(objectType: .executionSegment, objectID: id, field: "taskID",
+                        base: base.taskID.map(V2SchedulePrimitive.string) ?? .null,
+                        local: local.taskID.map(V2SchedulePrimitive.string) ?? .null,
+                        remote: remote.taskID.map(V2SchedulePrimitive.string) ?? .null))
+                    chosen = base
+                }
+            }
+            chosen.note = stringValue(mergedScalar(base: .string(base.note), local: .string(local.note), remote: .string(remote.note),
+                objectType: .executionSegment, objectID: id, field: "note", conflicts: &conflicts)) ?? base.note
+            return chosen
+        }
         var values = mergeFields(
             base: base.map(executionValues) ?? [:],
             local: executionValues(local),
@@ -441,7 +761,7 @@ private extension V2ScheduleMerge {
             let original = executionValues(base)
             let localValues = executionValues(local)
             let remoteValues = executionValues(remote)
-            var immutableFields = ["sessionID", "taskID", "titleSnapshot", "startAt", "source", "createdFromPlanItemID"]
+            var immutableFields = ["sessionID", "taskID", "titleSnapshot", "startAt", "source", "createdFromPlanItemID", "timeCorrections"]
             if base.endAt != nil { immutableFields += ["endAt", "endReason"] }
             for field in immutableFields {
                 let value = original[field] ?? .null
@@ -464,7 +784,8 @@ private extension V2ScheduleMerge {
             endReason: enumValue(values["endReason"], as: V2ExecutionSegment.EndReason.self),
             source: enumValue(values["source"], as: V2ExecutionSegment.Source.self) ?? local.source,
             createdFromPlanItemID: stringValue(values["createdFromPlanItemID"]),
-            note: stringValue(values["note"]) ?? ""
+            note: stringValue(values["note"]) ?? "",
+            timeCorrections: try? V2ExecutionTimeCorrection.decode(stringValue(values["timeCorrections"]))
         )
     }
 
@@ -569,6 +890,15 @@ private extension V2ScheduleMerge {
         ]
     }
 
+    static func explorationQuestionValues(_ question: V2ExplorationQuestion) -> PrimitiveMap {
+        [
+            "title": .string(question.title),
+            "note": .string(question.note),
+            "updatedAt": .string(encodeISO(question.updatedAt)),
+            "treeRootID": question.treeRootID.map(V2SchedulePrimitive.string) ?? .null
+        ]
+    }
+
     static func taskValues(_ task: V2Task) -> PrimitiveMap {
         [
             "contextID": task.contextID.map(V2SchedulePrimitive.string) ?? .null,
@@ -584,8 +914,32 @@ private extension V2ScheduleMerge {
             "source.kind": task.sourceReference.map { .string($0.kind.rawValue) } ?? .null,
             "source.key": task.sourceReference.map { .string($0.key) } ?? .null,
             "source.location": task.sourceReference?.location.map(V2SchedulePrimitive.string) ?? .null,
-            "source.updatedAt": task.sourceReference?.updatedAt.map { .string(encodeISO($0)) } ?? .null
+            "source.updatedAt": task.sourceReference?.updatedAt.map { .string(encodeISO($0)) } ?? .null,
+            "growth": task.growth.map { .string($0.json) } ?? .null,
+            "activityTag": encodeActivityTagState(task.activityTag, revision: task.activityTagRevision)
         ]
+    }
+
+    static func activityTagValues(_ tag: V2ActivityTag) -> PrimitiveMap {
+        [
+            "name": .string(tag.name),
+            "group": .string(tag.group),
+            "description": .string(tag.description),
+            "archived": .boolean(tag.archived)
+        ]
+    }
+
+    static func encodeActivityTagState(_ assignment: V2ActivityTagAssignment?, revision: String?) -> V2SchedulePrimitive {
+        let value = V2ActivityTagTaskState(assignment: assignment, revision: revision)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(value) else { return .null }
+        return .string(String(decoding: data, as: UTF8.self))
+    }
+
+    static func decodeActivityTagState(_ value: V2SchedulePrimitive?) -> V2ActivityTagTaskState? {
+        guard let raw = stringValue(value) else { return nil }
+        return try? JSONDecoder().decode(V2ActivityTagTaskState.self, from: Data(raw.utf8))
     }
 
     static func planValues(_ item: V2PlanItem) -> PrimitiveMap {
@@ -596,12 +950,15 @@ private extension V2ScheduleMerge {
             "taskID": item.taskID.map(V2SchedulePrimitive.string) ?? .null,
             "title": .string(item.title),
             "sourceDraftID": item.sourceDraftID.map(V2SchedulePrimitive.string) ?? .null,
-            "status": .string(item.status.rawValue)
+            "status": .string(item.status.rawValue),
+            "note": item.note.map(V2SchedulePrimitive.string) ?? .null,
+            "dailyOccurrence": (try? record(item.dailyOccurrence)) ?? .null
         ]
     }
 
     static func executionValues(_ segment: V2ExecutionSegment) -> PrimitiveMap {
         [
+            "timeCorrections": V2ExecutionTimeCorrection.encode(segment.timeCorrections).map(V2SchedulePrimitive.string) ?? .null,
             "sessionID": segment.sessionID.map(V2SchedulePrimitive.string) ?? .null,
             "taskID": segment.taskID.map(V2SchedulePrimitive.string) ?? .null,
             "titleSnapshot": .string(segment.titleSnapshot),
@@ -616,6 +973,11 @@ private extension V2ScheduleMerge {
 
     static func stringValue(_ value: V2SchedulePrimitive?) -> String? {
         guard case let .string(value) = value else { return nil }
+        return value
+    }
+
+    static func booleanValue(_ value: V2SchedulePrimitive?) -> Bool? {
+        guard case let .boolean(value) = value else { return nil }
         return value
     }
 

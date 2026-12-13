@@ -92,18 +92,18 @@ func checkEngineExecutionFacts() throws {
         source: .zen,
         at: base.addingTimeInterval(60)
     )
-    require(engine.openExecutionSegments().count == 2, "Linked and unlinked segments should run in parallel")
+    require(engine.openExecutionSegments().map(\.id) == [unlinkedZen.id], "Zen should atomically pause the prior task")
 
-    let paused = try engine.pauseExecution(segmentID: first.id, at: base.addingTimeInterval(600))
-    require(paused.endAt == base.addingTimeInterval(600), "Pausing should close the current segment")
+    let paused = engine.snapshot.executionSegments.first { $0.id == first.id }!
+    require(paused.endAt == base.addingTimeInterval(60), "Pausing should close the current segment")
     require(engine.snapshot.tasks.first { $0.id == task.id }?.status == .paused, "Pausing should mark the task paused")
 
     let resumed = try engine.resumeTaskExecution(taskID: task.id, at: base.addingTimeInterval(900))
     require(resumed.id != first.id, "Resuming should create a new fact segment")
     _ = try engine.endExecution(segmentID: resumed.id, at: base.addingTimeInterval(1_200))
-    _ = try engine.endExecution(segmentID: unlinkedZen.id, at: base.addingTimeInterval(300))
+    require(engine.snapshot.executionSegments.first { $0.id == unlinkedZen.id }?.endAt == base.addingTimeInterval(900), "Resuming the task pauses Zen")
 
-    require(abs(engine.spentDuration(taskID: task.id, through: base.addingTimeInterval(2_000)) - 900) < 0.001, "Spent duration should sum closed segments")
+    require(abs(engine.spentDuration(taskID: task.id, through: base.addingTimeInterval(2_000)) - 360) < 0.001, "Spent duration should sum closed segments")
     require(engine.snapshot.tasks.first { $0.id == task.id }?.status == .notStarted, "Ending execution should not complete the task")
     require(engine.snapshot.executionSegments.contains { $0.id == unlinkedZen.id && $0.taskID == nil }, "Unlinked Zen should remain evidence")
 
@@ -165,8 +165,8 @@ func checkEnginePersistenceAndRecovery() throws {
 
     let reopened = try V2Engine.load(from: store)
     require(reopened.snapshot.tasks.contains { $0.id == task.id }, "Tasks should survive engine restart")
-    require(reopened.openExecutionSegments().contains { $0.id == segment.id }, "Open segments should survive engine restart")
-    require(reopened.snapshot.tasks.first { $0.id == task.id }?.status == .active, "Open execution should restore linked task as active")
+    require(reopened.snapshot.executionSegments.contains { $0.id == segment.id && $0.endAt == base.addingTimeInterval(40) }, "Switched segments retain closed facts after restart")
+    require(reopened.snapshot.tasks.first { $0.id == task.id }?.status == .paused, "Switched execution should remain paused after restart")
     let reopenedToday = reopened.todaySnapshot(
         date: base,
         now: base.addingTimeInterval(55)
@@ -194,7 +194,7 @@ func checkEnginePersistenceAndRecovery() throws {
 
     _ = try reopened.completeTask(id: task.id, at: base.addingTimeInterval(90))
     let reopenedCompleted = try V2Engine.load(from: store)
-    require(reopenedCompleted.openExecutionSegments().contains { $0.id == segment.id }, "Completing a task must not erase an open execution fact")
+    require(reopenedCompleted.openExecutionSegments().isEmpty && reopenedCompleted.snapshot.executionSegments.contains { $0.id == segment.id }, "Completion retains facts without leaving timers open")
     require(reopenedCompleted.snapshot.tasks.first { $0.id == task.id }?.status == .done, "Restart recovery must preserve explicit task completion")
 
     let corruptURL = directory.appendingPathComponent("corrupt.json")

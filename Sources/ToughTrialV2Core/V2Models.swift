@@ -322,6 +322,12 @@ public struct V2ActiveSession: Equatable, Sendable {
     public var totalElapsed: Int
     public var currentElapsedSeconds: Int
     public var totalElapsedSeconds: Int
+    public var sampledAt: Date?
+
+    public func elapsedSinceSample(at date: Date) -> Int {
+        guard status == .running, let sampledAt else { return 0 }
+        return max(0, Int(date.timeIntervalSince(sampledAt)))
+    }
     public var status: Status
 
     public init(
@@ -334,6 +340,7 @@ public struct V2ActiveSession: Equatable, Sendable {
         totalElapsed: Int,
         currentElapsedSeconds: Int? = nil,
         totalElapsedSeconds: Int? = nil,
+        sampledAt: Date? = nil,
         status: Status
     ) {
         self.id = id
@@ -345,6 +352,7 @@ public struct V2ActiveSession: Equatable, Sendable {
         self.totalElapsed = totalElapsed
         self.currentElapsedSeconds = currentElapsedSeconds ?? currentElapsed * 60
         self.totalElapsedSeconds = totalElapsedSeconds ?? totalElapsed * 60
+        self.sampledAt = sampledAt
         self.status = status
     }
 }

@@ -648,7 +648,7 @@ public enum V2ToolCatalogBuilder {
     ]
 }
 
-public struct V2AgentToolCall: Equatable, Sendable {
+public struct V2AgentToolCall: Codable, Equatable, Sendable {
     /// Provider supplied call IDs are retained only for display/trace. The
     /// host never uses this value as an operation identity.
     public let modelCallID: String?

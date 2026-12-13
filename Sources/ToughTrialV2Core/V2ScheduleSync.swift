@@ -21,9 +21,13 @@ public struct V2ScheduleGitHubState: Codable, Equatable, Sendable {
     public var baseline: V2ScheduleDocument?
     public var sha: String?
     public var lastSyncedAt: Date?
+    public var lastReport: V2ScheduleSyncReport?
+    public var lastSuccessfulDocument: V2ScheduleDocument?
     public var requiresRetry = true
     public var lastFailure: Failure?
     public var conflict: V2ScheduleSyncConflict?
+    public var initialMerge: V2ScheduleInitialMerge?
+    public var initialMergeBackup: V2ScheduleDocument?
     public var activeAttemptID: String?
     public var automaticSyncEnabled: Bool?
     public init(location: V2GitHubScheduleLocation) { self.location = location }
@@ -39,15 +43,17 @@ public struct V2ScheduleSyncAttempt: Sendable {
 public enum V2ScheduleSyncResult: Sendable {
     case synced(document: V2ScheduleDocument, sha: String)
     case conflict(V2ScheduleSyncConflict)
+    case initialMerge(V2ScheduleInitialMerge)
 }
 
 public enum V2ScheduleSyncError: Error, LocalizedError, Sendable {
-    case notConfigured, staleAttempt, unresolvedConflict, differentDocument
+    case notConfigured, staleAttempt, unresolvedConflict, differentDocument, awaitingInitialMerge
     public var errorDescription: String? {
         switch self {
         case .notConfigured: "请先配置 GitHub 日程文件。"
         case .staleAttempt: "同步配置已有变化，旧结果没有覆盖当前日程。"
         case .unresolvedConflict: "还有需要处理的日程冲突，双方版本均已保留。"
+        case .awaitingInitialMerge: "请先确认或取消首次合并预览。"
         case .differentDocument: "远端文件属于另一份日程，请先导入该文件，或选择新的远端文件路径。"
         }
     }
@@ -73,9 +79,11 @@ public enum V2ScheduleSynchronizer {
                 let remote = try V2ScheduleMarkdown.decode(revision.content)
                 var local = attempt.local
                 if local.id != remote.id {
-                    guard attempt.baseline == nil, local.tasks.isEmpty, local.taskContexts.isEmpty,
-                          local.planItems.isEmpty, local.executionSegments.isEmpty, local.remoteRequests.isEmpty else {
-                        throw V2ScheduleSyncError.differentDocument
+                    guard attempt.baseline == nil else { throw V2ScheduleSyncError.differentDocument }
+                    if !local.tasks.isEmpty || !local.taskContexts.isEmpty || !local.planItems.isEmpty
+                        || !local.executionSegments.isEmpty || !local.remoteRequests.isEmpty
+                        || !local.recurringRules.isEmpty || !local.explorationQuestions.isEmpty || local.activityTags != V2ActivityTag.initial {
+                        return .initialMerge(try .init(local: local, remote: remote, sha: revision.sha))
                     }
                     local = remote
                 }
@@ -111,7 +119,8 @@ public enum V2ScheduleSynchronizer {
 
 extension V2ScheduleDocument {
     func emptyScheduleBaseline() -> V2ScheduleDocument {
-        .init(id: id, timeZoneIdentifier: timeZoneIdentifier, taskContexts: [], tasks: [], planItems: [], executionSegments: [])
+        .init(version: version, id: id, timeZoneIdentifier: timeZoneIdentifier, taskContexts: [], tasks: [], planItems: [],
+              executionSegments: [], activityTags: V2ActivityTag.initial)
     }
 }
 
@@ -134,7 +143,11 @@ public extension V2Engine {
     func beginScheduleSync() throws -> V2ScheduleSyncAttempt {
         try commit(modules: ["core.sync"], commandID: "core.sync.begin") { next in
             guard var state = next.scheduleDocumentState, var github = state.github else { throw V2ScheduleSyncError.notConfigured }
+            guard github.initialMerge == nil else { throw V2ScheduleSyncError.awaitingInitialMerge }
             guard github.conflict == nil else { throw V2ScheduleSyncError.unresolvedConflict }
+            if github.lastSuccessfulDocument == nil, github.lastSyncedAt != nil {
+                github.lastSuccessfulDocument = github.baseline
+            }
             let attempt = V2ScheduleSyncAttempt(id: UUID().uuidString, location: github.location,
                 local: next.scheduleDocument(using: state.document), baseline: github.baseline)
             github.activeAttemptID = attempt.id
@@ -158,6 +171,19 @@ public extension V2Engine {
         }
     }
 
+    func failScheduleSyncPreparation(location: V2GitHubScheduleLocation, expectedAttemptID: String? = nil,
+                                     failure: V2ScheduleGitHubState.Failure) throws {
+        try commit(modules: ["core.sync"], commandID: "core.sync.fail") { next in
+            guard var state = next.scheduleDocumentState, var github = state.github,
+                  github.location == location, github.activeAttemptID == expectedAttemptID else { return }
+            github.activeAttemptID = nil
+            github.lastFailure = failure
+            github.requiresRetry = true
+            state.github = github
+            next.scheduleDocumentState = state
+        }
+    }
+
     /// Rebase the network result onto edits made while the request was in flight.
     func acceptScheduleSync(_ result: V2ScheduleSyncResult, attempt: V2ScheduleSyncAttempt, at date: Date = Date()) throws {
         try commit(modules: ["core.sync"], commandID: "core.sync.accept") { next in
@@ -169,7 +195,9 @@ public extension V2Engine {
             case let .synced(remote, sha):
                 if current.id != remote.id {
                     guard current == attempt.local, attempt.baseline == nil, current.tasks.isEmpty,
-                          current.planItems.isEmpty, current.executionSegments.isEmpty, state.bookmark == nil else {
+                          current.planItems.isEmpty, current.executionSegments.isEmpty,
+                          current.recurringRules.isEmpty, current.explorationQuestions.isEmpty, current.activityTags == V2ActivityTag.initial,
+                          state.bookmark == nil else {
                         throw V2ScheduleSyncError.differentDocument
                     }
                     current = remote.emptyScheduleBaseline()
@@ -178,7 +206,6 @@ public extension V2Engine {
                 let merged = try V2ScheduleMerge.merge(base: localAtStart, local: current, remote: remote)
                 github.baseline = remote
                 github.sha = sha
-                github.lastSyncedAt = date
                 github.lastFailure = nil
                 if merged.conflicts.isEmpty {
                     let protected = try V2ScheduleMerge.merge(base: current, local: current, remote: merged.document)
@@ -191,14 +218,25 @@ public extension V2Engine {
                     state.document = protected.document
                     next.taskContexts = protected.document.taskContexts
                     next.tasks = protected.document.tasks
+                    next.activityTags = protected.document.activityTags
+                    next.recurringRules = protected.document.recurringRules
+                    next.explorationQuestions = protected.document.explorationQuestions
                     next.planItems = protected.document.planItems
                     next.executionSegments = protected.document.executionSegments
                     github.conflict = nil
                     github.requiresRetry = protected.document != remote
+                    github.lastReport = .init(previous: github.lastSuccessfulDocument ?? attempt.baseline, document: remote, at: date)
+                    github.lastSuccessfulDocument = remote
+                    github.lastSyncedAt = date
                 } else {
                     github.conflict = .init(base: localAtStart, local: current, remote: remote, remoteSHA: sha, conflicts: merged.conflicts)
                     github.requiresRetry = true
                 }
+            case let .initialMerge(proposal):
+                guard github.baseline == nil, current.id == proposal.original.id else { throw V2ScheduleSyncError.staleAttempt }
+                github.initialMerge = try .init(local: current, remote: proposal.conflict.remote, sha: proposal.conflict.remoteSHA)
+                github.requiresRetry = true
+                github.lastFailure = nil
             case let .conflict(conflict):
                 let merged = try V2ScheduleMerge.merge(base: conflict.base, local: current, remote: conflict.remote)
                 github.conflict = merged.conflicts.isEmpty ? nil : .init(base: conflict.base, local: current,

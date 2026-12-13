@@ -3,8 +3,12 @@ import Foundation
 public extension V2Engine {
     /// Direct checkbox action uses the same task/plan mutations as Today.
     /// Retain a receipt so immediately restoring completion also restores exact prior values.
-    func toggleAssistantTaskCompletion(taskID: String, planItemID: String?, at date: Date = Date()) throws {
-        try commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") { snapshot in
+    @discardableResult
+    func toggleAssistantTaskCompletion(taskID: String, planItemID: String?, at date: Date = Date()) throws -> V2ScheduleReceipt {
+        if let plan = try resolvedDailyPlan(taskID: taskID, suppliedPlanID: planItemID, at: date) {
+            return try setDailyPlanStatus(planItemID: plan.id, status: plan.status == .completed ? .planned : .completed, at: date)
+        }
+        return try commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") { snapshot in
             guard let task = snapshot.tasks.first(where: { $0.id == taskID }) else { throw V2EngineError.taskNotFound(taskID) }
             guard task.status != .archived else { throw V2EngineError.taskArchived(taskID) }
             let prefix = "assistant-checkbox:" + taskID + ":"
@@ -12,10 +16,10 @@ public extension V2Engine {
                let index = snapshot.scheduleReceipts.lastIndex(where: {
                    $0.requestID.hasPrefix(prefix) && $0.undoneAt == nil
                        && (planItemID == nil || $0.changes.contains { $0.entityID == planItemID })
-               }), (try? Self.validateUndoPreconditions(snapshot.scheduleReceipts[index], in: snapshot)) != nil {
-                try Self.restore(snapshot.scheduleReceipts[index], in: &snapshot)
+               }), let restored = try? Self.restoredSnapshot(for: snapshot.scheduleReceipts[index], in: snapshot) {
+                snapshot = restored
                 snapshot.scheduleReceipts[index].undoneAt = date
-                return
+                return snapshot.scheduleReceipts[index]
             }
             let staged = V2Engine(snapshot: snapshot, reconcileExecutions: false)
             if task.status == .done { try staged.restoreTodayItem(planItemID: planItemID, taskID: taskID, at: date) }
@@ -28,8 +32,10 @@ public extension V2Engine {
             snapshot.tasks = staged.snapshot.tasks
             snapshot.planItems = staged.snapshot.planItems
             let id = UUID().uuidString
-            snapshot.scheduleReceipts.append(.init(id: id, requestID: prefix + id,
-                summary: task.status == .done ? "恢复待办" : "完成任务", changes: changes, createdAt: date))
+            let receipt = V2ScheduleReceipt(id: id, requestID: prefix + id,
+                summary: task.status == .done ? "恢复待办" : "完成任务", changes: changes, createdAt: date)
+            snapshot.scheduleReceipts.append(receipt)
+            return receipt
         }
     }
 
@@ -70,6 +76,7 @@ public extension V2Engine {
                     proposal: proposal
                 )
             }
+            _ = Self.appendDailyPlanItems(in: &snapshot, at: date)
             let before = snapshot
             var aliases: [String: String] = [:]
             var touched = TouchedEntities()
@@ -94,7 +101,8 @@ public extension V2Engine {
                     to: snapshot,
                     touched: touched
                 ),
-                createdAt: date
+                createdAt: date,
+                executionChanges: Self.executionChanges(from: before.executionSegments, to: snapshot.executionSegments)
             )
             snapshot.scheduleReceipts.append(receipt)
             return receipt
@@ -119,10 +127,30 @@ public extension V2Engine {
             }
 
             let receipt = snapshot.scheduleReceipts[receiptIndex]
-            try Self.validateUndoPreconditions(receipt, in: snapshot)
-            try Self.restore(receipt, in: &snapshot)
+            snapshot = try Self.restoredSnapshot(for: receipt, in: snapshot)
             snapshot.scheduleReceipts[receiptIndex].undoneAt = date
             return snapshot.scheduleReceipts[receiptIndex]
+        }
+    }
+}
+
+extension Array where Element: Identifiable {
+    // Match first(where:) even when older data contains duplicate IDs.
+    var firstValuesByID: [Element.ID: Element] {
+        Dictionary(lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    var firstIndicesByID: [Element.ID: Int] {
+        Dictionary(indices.lazy.map { (self[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+extension V2Engine {
+    static func executionChanges(from before: [V2ExecutionSegment], to after: [V2ExecutionSegment]) -> [V2GrowthExecutionChange] {
+        let old = before.firstValuesByID
+        return after.compactMap { segment in
+            guard let previous = old[segment.id], previous != segment else { return nil }
+            return .init(before: previous, after: segment)
         }
     }
 }
@@ -133,15 +161,17 @@ private extension V2Engine {
     struct TouchedEntities {
         var taskIDs: [String] = []
         var planItemIDs: [String] = []
+        private var seenTasks: Set<String> = []
+        private var seenPlanItems: Set<String> = []
 
         mutating func task(_ id: String) {
-            if !taskIDs.contains(id) {
+            if seenTasks.insert(id).inserted {
                 taskIDs.append(id)
             }
         }
 
         mutating func planItem(_ id: String) {
-            if !planItemIDs.contains(id) {
+            if seenPlanItems.insert(id).inserted {
                 planItemIDs.append(id)
             }
         }
@@ -190,6 +220,14 @@ private extension V2Engine {
         case .cancelPlanItem:
             try cancelPlanItem(operation, in: &snapshot, touched: &touched)
         case .completeTask:
+            try validateStatusOperation(operation, name: "completeTask")
+            let taskID = try resolvedTaskID(for: operation, aliases: aliases)
+            if snapshot.recurringRules.contains(where: { $0.taskID == taskID }) {
+                guard let plan = Self.dailyPlanItem(in: snapshot, taskID: taskID, at: date) else { throw V2EngineError.planItemNotFound(taskID) }
+                try Self.applyDailyPlanStatus(in: &snapshot, planItemID: plan.id, status: .completed, at: date)
+                touched.planItem(plan.id)
+                return
+            }
             try updateTaskStatus(
                 operation,
                 in: &snapshot,
@@ -203,6 +241,12 @@ private extension V2Engine {
         case .restoreTask:
             try validateStatusOperation(operation, name: "restoreTask")
             let taskID = try resolvedTaskID(for: operation, aliases: aliases)
+            if snapshot.recurringRules.contains(where: { $0.taskID == taskID }) {
+                guard let plan = Self.dailyPlanItem(in: snapshot, taskID: taskID, at: date) else { throw V2EngineError.planItemNotFound(taskID) }
+                try Self.applyDailyPlanStatus(in: &snapshot, planItemID: plan.id, status: .planned, at: date)
+                touched.planItem(plan.id)
+                return
+            }
             guard let taskIndex = snapshot.tasks.firstIndex(where: { $0.id == taskID }) else {
                 throw V2EngineError.taskNotFound(taskID)
             }
@@ -313,7 +357,13 @@ private extension V2Engine {
             throw V2EngineError.taskArchived(taskID)
         }
 
-        let descendants = descendantIDs(of: taskID, in: snapshot.tasks)
+        let beforeTask = snapshot.tasks[index]
+        try snapshot.editTaskDocument(at: index, title: operation.title, note: operation.note, date: date)
+        if snapshot.tasks[index] != beforeTask { touched.task(taskID) }
+        guard operation.parentID != nil || operation.contextID != nil || operation.clearParent || operation.clearContext else {
+            return
+        }
+        let descendants = V2GrowthTree.descendantIDs(of: [taskID], in: snapshot.tasks)
         let parentID: String?
         if operation.clearParent {
             parentID = nil
@@ -341,21 +391,18 @@ private extension V2Engine {
             contexts: snapshot.taskContexts
         )
 
-        if let title = operation.title {
-            snapshot.tasks[index].title = try normalizedScheduleTitle(title)
+        if beforeTask.parentID != parentID || beforeTask.contextID != effectiveContextID {
+            snapshot.tasks[index].parentID = parentID
+            snapshot.tasks[index].contextID = effectiveContextID
+            snapshot.tasks[index].updatedAt = date
+            touched.task(taskID)
         }
-        if let note = operation.note {
-            snapshot.tasks[index].note = note
-        }
-        snapshot.tasks[index].parentID = parentID
-        snapshot.tasks[index].contextID = effectiveContextID
-        snapshot.tasks[index].updatedAt = date
-        touched.task(taskID)
 
+        guard !descendants.isEmpty else { return }
+        let indices = snapshot.tasks.firstIndicesByID
         for descendantID in descendants {
-            guard let descendantIndex = snapshot.tasks.firstIndex(where: { $0.id == descendantID }) else {
-                continue
-            }
+            guard let descendantIndex = indices[descendantID],
+                  snapshot.tasks[descendantIndex].contextID != effectiveContextID else { continue }
             snapshot.tasks[descendantIndex].contextID = effectiveContextID
             snapshot.tasks[descendantIndex].updatedAt = date
             touched.task(descendantID)
@@ -384,6 +431,9 @@ private extension V2Engine {
         }
         guard task.status != .archived else {
             throw V2EngineError.taskArchived(taskID)
+        }
+        guard !snapshot.recurringRules.contains(where: { $0.taskID == taskID }) else {
+            throw V2EngineError.invalidScheduleOperation("每日任务会自动安排，请在每日规则中修改")
         }
         let day = try dayStart(operation.day!, calendar: calendar)
         let times = try planTimes(
@@ -430,6 +480,14 @@ private extension V2Engine {
         }
 
         let oldItem = snapshot.planItems[index]
+        var calendar = calendar
+        if let occurrence = oldItem.dailyOccurrence {
+            guard operation.day == nil || operation.day == occurrence.localDay else {
+                throw V2EngineError.invalidScheduleOperation("每日任务不能移到其他日期，请保留当天记录")
+            }
+            calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: occurrence.timeZoneIdentifier) ?? TimeZone(identifier: "Asia/Hong_Kong")!
+        }
         let oldDay = calendar.startOfDay(for: oldItem.date)
         let day = try operation.day.map { try dayStart($0, calendar: calendar) } ?? oldDay
         let times: (startAt: Date?, endAt: Date?)
@@ -524,7 +582,7 @@ private extension V2Engine {
         guard snapshot.tasks.contains(where: { $0.id == taskID }) else {
             throw V2EngineError.taskNotFound(taskID)
         }
-        let affectedIDs = descendantIDs(of: taskID, in: snapshot.tasks).union([taskID])
+        let affectedIDs = V2GrowthTree.descendantIDs(of: [taskID], in: snapshot.tasks).union([taskID])
         for index in snapshot.tasks.indices where affectedIDs.contains(snapshot.tasks[index].id) {
             guard snapshot.tasks[index].status != .archived else { continue }
             snapshot.tasks[index].status = .archived
@@ -558,70 +616,70 @@ private extension V2Engine {
         touched: TouchedEntities
     ) -> [V2ScheduleChange] {
         var result: [V2ScheduleChange] = []
-        for taskID in touched.taskIDs {
-            let old = before.tasks.first { $0.id == taskID }
-            let new = after.tasks.first { $0.id == taskID }
-            guard old != new else { continue }
-            result.append(V2ScheduleChange(taskID: taskID, before: old, after: new))
+        if !touched.taskIDs.isEmpty {
+            let old = before.tasks.firstValuesByID, new = after.tasks.firstValuesByID
+            for id in touched.taskIDs where old[id] != new[id] {
+                result.append(.init(taskID: id, before: old[id], after: new[id]))
+            }
         }
-        for planItemID in touched.planItemIDs {
-            let old = before.planItems.first { $0.id == planItemID }
-            let new = after.planItems.first { $0.id == planItemID }
-            guard old != new else { continue }
-            result.append(V2ScheduleChange(planItemID: planItemID, before: old, after: new))
+        if !touched.planItemIDs.isEmpty {
+            let old = before.planItems.firstValuesByID, new = after.planItems.firstValuesByID
+            for id in touched.planItemIDs where old[id] != new[id] {
+                result.append(.init(planItemID: id, before: old[id], after: new[id]))
+            }
         }
         return result
     }
 
-    static func validateUndoPreconditions(
-        _ receipt: V2ScheduleReceipt,
+    static func restoredSnapshot(
+        for receipt: V2ScheduleReceipt,
         in snapshot: V2AppSnapshot
-    ) throws {
+    ) throws -> V2AppSnapshot {
+        if let changes = receipt.executionChanges, !changes.isEmpty {
+            let executions = snapshot.executionSegments.firstValuesByID
+            for change in changes where executions[change.before.id] != change.after {
+                throw V2EngineError.scheduleReceiptConflict(change.before.id)
+            }
+        }
+        let taskChanges = receipt.changes.filter { $0.entityKind == .task }
+        let planChanges = receipt.changes.filter { $0.entityKind == .planItem }
+        let tasks = taskChanges.isEmpty ? [:] : snapshot.tasks.firstValuesByID
+        let plans = planChanges.isEmpty ? [:] : snapshot.planItems.firstValuesByID
         for change in receipt.changes {
             switch change.entityKind {
             case .task:
-                guard change.beforePlanItem == nil, change.afterPlanItem == nil else {
-                    throw V2EngineError.scheduleReceiptConflict(change.entityID)
-                }
-                let current = snapshot.tasks.first { $0.id == change.entityID }
-                guard current == change.afterTask else {
+                guard change.beforePlanItem == nil, change.afterPlanItem == nil,
+                      tasks[change.entityID] == change.afterTask else {
                     throw V2EngineError.scheduleReceiptConflict(change.entityID)
                 }
             case .planItem:
-                guard change.beforeTask == nil, change.afterTask == nil else {
-                    throw V2EngineError.scheduleReceiptConflict(change.entityID)
-                }
-                let current = snapshot.planItems.first { $0.id == change.entityID }
-                guard current == change.afterPlanItem else {
+                guard change.beforeTask == nil, change.afterTask == nil,
+                      plans[change.entityID] == change.afterPlanItem else {
                     throw V2EngineError.scheduleReceiptConflict(change.entityID)
                 }
             }
         }
 
-        let removedTaskIDs = Set(
-            receipt.changes.compactMap { change in
-                change.entityKind == .task && change.beforeTask == nil && change.afterTask != nil
-                    ? change.entityID : nil
-            }
-        )
-        let removedPlanItemIDs = Set(
-            receipt.changes.compactMap { change in
-                change.entityKind == .planItem && change.beforePlanItem == nil && change.afterPlanItem != nil
-                    ? change.entityID : nil
-            }
-        )
+        let removedTaskIDs = Set(taskChanges.compactMap { $0.beforeTask == nil && $0.afterTask != nil ? $0.entityID : nil })
+        let removedPlanItemIDs = Set(planChanges.compactMap { $0.beforePlanItem == nil && $0.afterPlanItem != nil ? $0.entityID : nil })
 
-        for task in snapshot.tasks where !removedTaskIDs.contains(task.id) {
+        // Check references after all inverse changes; adding a parent and reparenting
+        // its child is one transaction, so the current child reference is intentional.
+        var candidate = snapshot
+        // Completion undo leaves finalized execution history in place.
+        restore(taskChanges, in: &candidate.tasks, before: \.beforeTask)
+        restore(planChanges, in: &candidate.planItems, before: \.beforePlanItem)
+        for task in candidate.tasks where !removedTaskIDs.contains(task.id) {
             if let parentID = task.parentID, removedTaskIDs.contains(parentID) {
                 throw V2EngineError.scheduleReceiptDanglingReference(task.id)
             }
         }
-        for item in snapshot.planItems where !removedPlanItemIDs.contains(item.id) {
+        for item in candidate.planItems where !removedPlanItemIDs.contains(item.id) {
             if let taskID = item.taskID, removedTaskIDs.contains(taskID) {
                 throw V2EngineError.scheduleReceiptDanglingReference(item.id)
             }
         }
-        for segment in snapshot.executionSegments {
+        for segment in candidate.executionSegments {
             if let taskID = segment.taskID, removedTaskIDs.contains(taskID) {
                 throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
             }
@@ -631,42 +689,49 @@ private extension V2Engine {
             }
         }
 
-        var candidate = snapshot
-        try restore(receipt, in: &candidate)
-        try validateRestoredSnapshot(candidate)
+        try validateRestoredSnapshot(candidate, taskChanges: taskChanges)
+        return candidate
     }
 
-    static func validateRestoredSnapshot(_ snapshot: V2AppSnapshot) throws {
+    static func validateRestoredSnapshot(_ snapshot: V2AppSnapshot, taskChanges: [V2ScheduleChange]) throws {
+        let tasks = snapshot.tasks.firstValuesByID
+        let contexts = Set(snapshot.taskContexts.lazy.filter { $0.archivedAt == nil }.map(\.id))
+        let plans = Set(snapshot.planItems.lazy.map(\.id))
         for task in snapshot.tasks {
-            if let contextID = task.contextID {
-                guard snapshot.taskContexts.contains(where: {
-                    $0.id == contextID && $0.archivedAt == nil
-                }) else {
-                    throw V2EngineError.scheduleReceiptDanglingReference(task.id)
-                }
+            if let ids = task.growth?.initialTaskIDs,
+               !ids.allSatisfy({ tasks[$0] != nil }) {
+                throw V2EngineError.scheduleReceiptDanglingReference(task.id)
+            }
+            if let contextID = task.contextID, !contexts.contains(contextID) {
+                throw V2EngineError.scheduleReceiptDanglingReference(task.id)
             }
             if let parentID = task.parentID {
-                guard let parent = snapshot.tasks.first(where: { $0.id == parentID }) else {
-                    throw V2EngineError.scheduleReceiptDanglingReference(task.id)
-                }
-                guard parent.contextID == task.contextID else {
+                guard let parent = tasks[parentID], parent.contextID == task.contextID else {
                     throw V2EngineError.scheduleReceiptDanglingReference(task.id)
                 }
             }
         }
+        // Another move may have placed the old parent below the child since this receipt.
+        var checked = Set<String>()
+        for change in taskChanges where change.beforeTask?.parentID != change.afterTask?.parentID {
+            var path = Set<String>()
+            var next = change.beforeTask?.id
+            while let id = next, !checked.contains(id) {
+                guard path.insert(id).inserted else { throw V2EngineError.scheduleReceiptConflict(change.entityID) }
+                next = tasks[id]?.parentID
+            }
+            checked.formUnion(path)
+        }
         for item in snapshot.planItems {
-            if let taskID = item.taskID,
-               !snapshot.tasks.contains(where: { $0.id == taskID }) {
+            if let taskID = item.taskID, tasks[taskID] == nil {
                 throw V2EngineError.scheduleReceiptDanglingReference(item.id)
             }
         }
         for segment in snapshot.executionSegments {
-            if let taskID = segment.taskID,
-               !snapshot.tasks.contains(where: { $0.id == taskID }) {
+            if let taskID = segment.taskID, tasks[taskID] == nil {
                 throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
             }
-            if let planItemID = segment.createdFromPlanItemID,
-               !snapshot.planItems.contains(where: { $0.id == planItemID }) {
+            if let planItemID = segment.createdFromPlanItemID, !plans.contains(planItemID) {
                 throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
             }
         }
@@ -750,19 +815,17 @@ private extension V2Engine {
             }
         }
 
-        for taskID in taskIDsWhoseDescendantsMatter {
-            taskIDs.formUnion(descendantIDs(of: taskID, in: expected.tasks))
-            taskIDs.formUnion(descendantIDs(of: taskID, in: current.tasks))
-        }
+        taskIDs.formUnion(V2GrowthTree.descendantIDs(of: taskIDsWhoseDescendantsMatter, in: expected.tasks))
+        taskIDs.formUnion(V2GrowthTree.descendantIDs(of: taskIDsWhoseDescendantsMatter, in: current.tasks))
         for contextID in contextIDs {
             guard expected.taskContexts.first(where: { $0.id == contextID }) ==
                     current.taskContexts.first(where: { $0.id == contextID }) else {
                 throw V2EngineError.staleScheduleProposal(contextID)
             }
         }
-        for taskID in taskIDs {
-            guard expected.tasks.first(where: { $0.id == taskID }) ==
-                    current.tasks.first(where: { $0.id == taskID }) else {
+        if !taskIDs.isEmpty {
+            let old = expected.tasks.firstValuesByID, new = current.tasks.firstValuesByID
+            for taskID in taskIDs where old[taskID] != new[taskID] {
                 throw V2EngineError.staleScheduleProposal(taskID)
             }
         }
@@ -772,14 +835,10 @@ private extension V2Engine {
                 throw V2EngineError.staleScheduleProposal(planItemID)
             }
         }
-        for taskID in taskIDsWhoseExecutionMatters {
-            let expectedSegments = expected.executionSegments.filter {
-                $0.taskID == taskID && $0.endAt == nil
-            }
-            let currentSegments = current.executionSegments.filter {
-                $0.taskID == taskID && $0.endAt == nil
-            }
-            guard expectedSegments == currentSegments else {
+        if !taskIDsWhoseExecutionMatters.isEmpty {
+            let old = Dictionary(grouping: expected.executionSegments.lazy.filter { $0.endAt == nil }, by: \.taskID)
+            let new = Dictionary(grouping: current.executionSegments.lazy.filter { $0.endAt == nil }, by: \.taskID)
+            for taskID in taskIDsWhoseExecutionMatters where old[taskID] != new[taskID] {
                 throw V2EngineError.staleScheduleProposal(taskID)
             }
         }
@@ -797,34 +856,34 @@ private extension V2Engine {
         return rawID
     }
 
-    static func restore(
-        _ receipt: V2ScheduleReceipt,
-        in snapshot: inout V2AppSnapshot
-    ) throws {
-        for change in receipt.changes {
-            switch change.entityKind {
-            case .task:
-                if let before = change.beforeTask {
-                    if let index = snapshot.tasks.firstIndex(where: { $0.id == change.entityID }) {
-                        snapshot.tasks[index] = before
-                    } else {
-                        snapshot.tasks.append(before)
-                    }
-                } else {
-                    snapshot.tasks.removeAll { $0.id == change.entityID }
-                }
-            case .planItem:
-                if let before = change.beforePlanItem {
-                    if let index = snapshot.planItems.firstIndex(where: { $0.id == change.entityID }) {
-                        snapshot.planItems[index] = before
-                    } else {
-                        snapshot.planItems.append(before)
-                    }
-                } else {
-                    snapshot.planItems.removeAll { $0.id == change.entityID }
-                }
+    static func restore<Entity: Identifiable>(
+        _ changes: [V2ScheduleChange], in entities: inout [Entity], before: KeyPath<V2ScheduleChange, Entity?>
+    ) where Entity.ID == String {
+        guard !changes.isEmpty else { return }
+        var indices = entities.firstIndicesByID
+        var removed: Set<String> = []
+        for change in changes {
+            let id = change.entityID
+            guard let entity = change[keyPath: before] else {
+                removed.insert(id)
+                continue
             }
+            // Defer compaction to keep indices stable. A later change to a
+            // removed ID or an old receipt that replaces an ID needs the current array.
+            if !removed.isEmpty && (removed.contains(id) || entity.id != id) {
+                entities.removeAll { removed.contains($0.id) }
+                removed.removeAll()
+                indices = entities.firstIndicesByID
+            }
+            if let index = indices[id] {
+                entities[index] = entity
+            } else {
+                indices[id] = entities.count
+                entities.append(entity)
+            }
+            if entity.id != id { indices = entities.firstIndicesByID }
         }
+        if !removed.isEmpty { entities.removeAll { removed.contains($0.id) } }
     }
 
     static func resolvedTaskID(
@@ -1084,13 +1143,4 @@ private extension V2Engine {
         ) ?? date
     }
 
-    static func descendantIDs(of taskID: String, in tasks: [V2Task]) -> Set<String> {
-        var result = Set<String>()
-        var pending = tasks.filter { $0.parentID == taskID }.map(\.id)
-        while let next = pending.popLast() {
-            guard result.insert(next).inserted else { continue }
-            pending.append(contentsOf: tasks.filter { $0.parentID == next }.map(\.id))
-        }
-        return result
-    }
 }

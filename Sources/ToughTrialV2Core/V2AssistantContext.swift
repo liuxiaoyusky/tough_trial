@@ -12,6 +12,7 @@ public struct V2AssistantContext: Codable, Equatable, Sendable {
     public let compactSummary: String
     public let compactRevision: Int?
     public let coveredMessageIDs: [String]
+    public let currentDateTime: String?
     public let currentDate: String
     public let timeZoneIdentifier: String
 
@@ -29,6 +30,8 @@ public struct V2AssistantContext: Codable, Equatable, Sendable {
         self.compactRevision = compactRevision
         self.coveredMessageIDs = coveredMessageIDs
         self.currentDate = V2CaptureContract.localDate(date, timeZone: TimeZone(identifier: timeZoneIdentifier) ?? .current)
+        let clock = ISO8601DateFormatter(); clock.timeZone = TimeZone(identifier: timeZoneIdentifier) ?? .current
+        self.currentDateTime = clock.string(from: date)
         self.timeZoneIdentifier = timeZoneIdentifier
     }
 

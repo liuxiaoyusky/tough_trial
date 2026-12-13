@@ -42,8 +42,18 @@ public extension V2AppSnapshot {
         var document = template
         document.taskContexts = taskContexts
         document.tasks = tasks
+        document.activityTags = activityTags
+        if tasks.contains(where: { $0.growth != nil }) { document.version = max(document.version, 2) }
+        if !activityTags.isEmpty || tasks.contains(where: { $0.activityTag != nil }) {
+            document.version = max(document.version, 3)
+        }
+        document.explorationQuestions = explorationQuestions
+        if !explorationQuestions.isEmpty { document.version = max(document.version, 6) }
+        document.recurringRules = recurringRules
         document.planItems = planItems
+        if !recurringRules.isEmpty || planItems.contains(where: { $0.dailyOccurrence != nil || $0.note != nil || $0.status == .notCompleted }) { document.version = max(document.version, 5) }
         document.executionSegments = executionSegments
+        if executionSegments.contains(where: { $0.timeCorrections != nil }) { document.version = max(document.version, 4) }
         return document
     }
 }
@@ -84,6 +94,10 @@ public extension V2Engine {
             var empty = template
             empty.taskContexts = []; empty.tasks = []; empty.planItems = []; empty.executionSegments = []
             empty.remoteRequests = []; empty.preamble = ""; empty.postamble = ""
+            empty.recurringRules = []
+            empty.explorationQuestions = []
+            empty.activityTags = V2ActivityTag.initial
+            empty.version = max(5, before.version, incoming.version)
             let baseline = newBinding ? empty : (state.fileBaseline ?? empty)
             let merged = try V2ScheduleMerge.merge(base: baseline, local: before, remote: incoming)
             guard merged.conflicts.isEmpty else { throw V2ScheduleDocumentError.conflicts(merged.conflicts) }
@@ -104,6 +118,9 @@ public extension V2Engine {
             if let fileName { state.fileName = fileName }
             next.taskContexts = after.taskContexts
             next.tasks = after.tasks
+            next.activityTags = after.activityTags
+            next.recurringRules = after.recurringRules
+            next.explorationQuestions = after.explorationQuestions
             next.planItems = after.planItems
             next.executionSegments = after.executionSegments
             next.scheduleDocumentState = state
@@ -133,6 +150,9 @@ public extension V2Engine {
             var restored = current
             restored.tasks = try Self.restoreDocumentRows(before: version.before.tasks, after: version.after.tasks, current: current.tasks)
             restored.taskContexts = try Self.restoreDocumentRows(before: version.before.taskContexts, after: version.after.taskContexts, current: current.taskContexts)
+            restored.activityTags = try Self.restoreDocumentRows(before: version.before.activityTags, after: version.after.activityTags, current: current.activityTags)
+            restored.recurringRules = try Self.restoreDocumentRows(before: version.before.recurringRules, after: version.after.recurringRules, current: current.recurringRules)
+            restored.explorationQuestions = try Self.restoreDocumentRows(before: version.before.explorationQuestions, after: version.after.explorationQuestions, current: current.explorationQuestions)
             restored.planItems = try Self.restoreDocumentRows(before: version.before.planItems, after: version.after.planItems, current: current.planItems)
             for keyPath in [\V2ScheduleDocument.preamble, \.postamble, \.timeZoneIdentifier] {
                 if version.before[keyPath: keyPath] != version.after[keyPath: keyPath] {
@@ -149,6 +169,9 @@ public extension V2Engine {
             state.document = restored
             next.taskContexts = restored.taskContexts
             next.tasks = restored.tasks
+            next.activityTags = restored.activityTags
+            next.recurringRules = restored.recurringRules
+            next.explorationQuestions = restored.explorationQuestions
             next.planItems = restored.planItems
             next.scheduleDocumentState = state
             return restored

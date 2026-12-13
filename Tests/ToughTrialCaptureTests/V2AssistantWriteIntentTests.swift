@@ -2,6 +2,15 @@ import XCTest
 import ToughTrialV2Core
 
 final class V2AssistantWriteIntentTests: XCTestCase {
+    func testExplicitRemindersAuthorizeButCapabilityAndNegationDoNot() {
+        for text in ["今天下午六点提醒我报修相机", "明天早上八点提醒一下取快递", "取消提醒，任务保留", "remind me tomorrow at 8 to collect a parcel"] {
+            XCTAssertTrue(V2AssistantWriteIntent.authorize(text), text)
+        }
+        for text in ["你可以提醒我吗", "不要提醒我取快递", "如果明天提醒我会怎样", "查看我的提醒", "请问如何设置提醒"] {
+            XCTAssertFalse(V2AssistantWriteIntent.authorize(text), text)
+        }
+    }
+
     func testColloquialBreakdownRequestIsAuthorizedButNegationAndDiscussionAreNot() {
         for text in ["来分一下这个任务喽", "帮我拆一下这个任务", "把这个任务细分一下", "分一分这个任务", "拆小一点"] {
             XCTAssertTrue(V2AssistantWriteIntent.authorize(text, hasTaskReference: true), text)

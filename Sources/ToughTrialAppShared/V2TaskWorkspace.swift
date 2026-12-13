@@ -155,8 +155,8 @@ public final class V2TaskWorkspace: ObservableObject {
                     .init(kind: .createTask, title: fields.title, note: fields.note)
                 ]), requestID: "workspace-create:" + pending.id)
             } else if let original = pending.original {
-                receipt = try engine.updateTaskClassification(id: original.id, title: fields.title, note: fields.note,
-                    classification: .init(kind: original.kind), expectedTask: original)
+                receipt = try engine.updateTaskDocument(id: original.id, title: fields.title, note: fields.note,
+                    expectedTask: original)
             } else { return false }
             refresh()
             let id = pending.original?.id ?? receipt.changes.first(where: { $0.afterTask != nil })?.entityID
@@ -228,7 +228,7 @@ public final class V2TaskWorkspace: ObservableObject {
         catch { issue = "草稿尚未保存，请保留窗口并重试。"; return false }
     }
 
-    private func saveBeforeLeaving() -> Bool {
+    public func saveBeforeLeaving() -> Bool {
         guard !isComposing else { issue = "请先确认输入法候选词，再切换任务。"; return false }
         if draft?.isNew == true && hasChanges { issue = "新任务草稿已保留，请先创建或取消。"; return false }
         return draft?.isNew == true ? true : save()

@@ -34,6 +34,93 @@ func checkScheduleMarkdownRoundTripPreservesDocumentIdentity() throws {
     require(decoded == document, "A minimal schedule document should round-trip exactly")
 }
 
+func checkScheduleMarkdownRoundTripsExplorationQuestionsInVersionSix() throws {
+    let timestamp = Date(timeIntervalSince1970: 1_700_000_123.123456789)
+    let question = V2ExplorationQuestion(
+        id: "question-etf-nav-01",
+        title: "ETF 的 NAV 怎么计算？\n按估值日来理解",
+        note: "先看持仓和现金。\n再核对应收应付。\n<!-- tough-trial:end owned --> 与 <tag> 都是原文。",
+        updatedAt: timestamp,
+        treeRootID: "growth-root-not-present-yet"
+    )
+    let document = V2ScheduleDocument(
+        id: "schedule-with-exploration",
+        timeZoneIdentifier: "Asia/Hong_Kong",
+        taskContexts: [],
+        tasks: [],
+        planItems: [],
+        executionSegments: [],
+        explorationQuestions: [question]
+    )
+
+    let markdown = try V2ScheduleMarkdown.encode(document)
+    let decoded = try V2ScheduleMarkdown.decode(markdown)
+
+    require(document.version == 6, "An exploration question should select schedule protocol v6")
+    require(markdown.contains("## 探索问题"), "Version 6 should declare the exploration question section")
+    require(decoded.explorationQuestions == [question], "Exploration text, stable ID, timestamp precision, and dangling root link must round-trip")
+
+    var legacy = V2ScheduleDocument(
+        version: 5,
+        id: "legacy-schedule",
+        timeZoneIdentifier: "Asia/Hong_Kong",
+        taskContexts: [],
+        tasks: [],
+        planItems: [],
+        executionSegments: []
+    )
+    let legacyMarkdown = try V2ScheduleMarkdown.encode(legacy)
+    require(legacyMarkdown.contains("version=\"5\""), "Writing an unchanged schedule must retain protocol v5")
+    require(!legacyMarkdown.contains("## 探索问题"), "Writing an unchanged v5 schedule must not add an empty v6 section")
+
+    legacy.explorationQuestions = [question]
+    do {
+        try V2ScheduleMarkdown.validate(legacy)
+        fatalError("A v5 document must not silently discard exploration questions")
+    } catch V2ScheduleMarkdownError.unsupportedVersion(5) { }
+}
+
+func checkScheduleMarkdownRejectsMalformedExplorationQuestions() throws {
+    let question = V2ExplorationQuestion(id: "question-1", title: "一个问题", note: "一些想法")
+    let document = V2ScheduleDocument(
+        id: "exploration-validation",
+        timeZoneIdentifier: "Asia/Hong_Kong",
+        taskContexts: [],
+        tasks: [],
+        planItems: [],
+        executionSegments: [],
+        explorationQuestions: [question]
+    )
+    let markdown = try V2ScheduleMarkdown.encode(document)
+
+    func expectFailure(_ value: String, _ message: String) {
+        do {
+            _ = try V2ScheduleMarkdown.decode(value)
+            fatalError(message)
+        } catch is V2ScheduleMarkdownError { }
+        catch { fatalError(message) }
+    }
+
+    expectFailure(markdown.replacingOccurrences(of: "## 探索问题\n", with: ""),
+        "Version 6 must reject a missing exploration section")
+    expectFailure(markdown.replacingOccurrences(of: "id=\"question-1\"", with: "id=\"\""),
+        "Exploration question IDs must be nonempty")
+
+    var duplicate = document
+    duplicate.explorationQuestions.append(.init(id: question.id, title: "另一个问题"))
+    do {
+        _ = try V2ScheduleMarkdown.encode(duplicate)
+        fatalError("Duplicate exploration question IDs must be rejected")
+    } catch V2ScheduleMarkdownError.duplicateID("exploration question:question-1") { }
+
+    var emptyTitle = document
+    emptyTitle.explorationQuestions[0].title = " \n\t "
+    do {
+        _ = try V2ScheduleMarkdown.encode(emptyTitle)
+        fatalError("An exploration question must have a title")
+    } catch V2ScheduleMarkdownError.malformedRecord("empty exploration question title") { }
+}
+
 func checkScheduleMarkdownRoundTripPreservesAllOwnedFields() throws {
     let timeZone = TimeZone(identifier: "Asia/Shanghai")!
     var calendar = Calendar(identifier: .gregorian)
@@ -638,6 +725,110 @@ func checkScheduleMergePreservesConcurrentUnknown正文() throws {
     require(result.conflicts.contains { $0.objectType == .preamble }, "Concurrent unknown preamble edits should be visible as a conflict")
     require(result.document.preamble.contains("本地说明"), "Provisional merged preamble should retain local unknown text")
     require(result.document.preamble.contains("远端说明"), "Provisional merged preamble should retain remote unknown text")
+}
+
+func checkScheduleMergeExplorationQuestions() throws {
+    let firstDate = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let secondDate = firstDate.addingTimeInterval(30)
+    let thirdDate = firstDate.addingTimeInterval(60)
+    let original = V2ExplorationQuestion(id: "question-1", title: "如何计算 NAV？", note: "从工作问题开始。", updatedAt: firstDate)
+    func document(_ questions: [V2ExplorationQuestion], version: Int = 6, tasks: [V2Task] = []) -> V2ScheduleDocument {
+        var value = V2ScheduleDocument(id: "schedule-exploration", timeZoneIdentifier: "UTC",
+            taskContexts: [], tasks: tasks, planItems: [], executionSegments: [], explorationQuestions: questions)
+        value.version = version
+        return value
+    }
+
+    let base = document([original])
+    let oldClient = document([], version: 5)
+    var remoteEdit = original
+    remoteEdit.note = "补充了一些想法。"
+    remoteEdit.updatedAt = secondDate
+    let legacyMerge = try V2ScheduleMerge.merge(base: base, local: oldClient,
+        remote: document([remoteEdit]))
+    require(legacyMerge.conflicts.isEmpty && legacyMerge.document.explorationQuestions == [remoteEdit],
+        "A version 1–5 client without the questions section must inherit its baseline and retain remote edits")
+
+    var localEdit = original
+    localEdit.title = "独立核对一次 ETF 净值"
+    localEdit.updatedAt = secondDate
+    remoteEdit = original
+    remoteEdit.note = "先弄清基金每天的资产和负债。"
+    remoteEdit.updatedAt = thirdDate
+    let independent = try V2ScheduleMerge.merge(base: base,
+        local: document([localEdit]), remote: document([remoteEdit]))
+    let independentQuestion = independent.document.explorationQuestions.first
+    require(independent.conflicts.isEmpty && independentQuestion?.title == localEdit.title
+        && independentQuestion?.note == remoteEdit.note && independentQuestion?.updatedAt == thirdDate,
+        "Independent question fields merge, with updatedAt taking the latest value")
+
+    localEdit = original
+    localEdit.title = "本地标题"
+    localEdit.updatedAt = secondDate
+    remoteEdit = original
+    remoteEdit.title = "远端标题"
+    remoteEdit.updatedAt = thirdDate
+    let conflicting = try V2ScheduleMerge.merge(base: base,
+        local: document([localEdit]), remote: document([remoteEdit]))
+    require(conflicting.conflicts.count == 1
+        && conflicting.conflicts[0].objectType == .explorationQuestion
+        && conflicting.conflicts[0].field == "title",
+        "Concurrent edits to the same question title must produce a resolvable conflict")
+    let conflict = V2ScheduleSyncConflict(base: base, local: document([localEdit]), remote: document([remoteEdit]),
+        remoteSHA: "synthetic", conflicts: conflicting.conflicts)
+    let resolved = try V2ScheduleConflictResolver.resolve(conflict,
+        using: [.init(id: conflicting.conflicts[0].id, choice: .remote)])
+    require(resolved.explorationQuestions.first?.title == "远端标题",
+        "Question title conflict resolution must apply the selected remote value")
+
+    let deleted = document([])
+    var changedOnOtherDevice = original
+    changedOnOtherDevice.note = "另一个设备改过。"
+    changedOnOtherDevice.updatedAt = secondDate
+    let deletionConflict = try V2ScheduleMerge.merge(base: base, local: deleted,
+        remote: document([changedOnOtherDevice]))
+    require(deletionConflict.conflicts.contains { $0.objectType == .explorationQuestion && $0.field == "presence" },
+        "Deleting a question on one device while editing it on another must remain a visible conflict")
+    let deletion = deletionConflict.conflicts.first { $0.objectType == .explorationQuestion && $0.field == "presence" }!
+    let deletionSyncConflict = V2ScheduleSyncConflict(base: base, local: deleted,
+        remote: document([changedOnOtherDevice]), remoteSHA: "synthetic", conflicts: deletionConflict.conflicts)
+    let kept = try V2ScheduleConflictResolver.resolve(deletionSyncConflict,
+        using: [.init(id: deletion.id, choice: .remote)])
+    require(kept.explorationQuestions.first == changedOnOtherDevice,
+        "Presence conflict resolution must restore the selected question row")
+
+    let separate = V2ExplorationQuestion(id: "question-2", title: "另一条问题", updatedAt: firstDate)
+    let additions = try V2ScheduleMerge.merge(base: document([]), local: document([original]),
+        remote: document([separate]))
+    require(additions.conflicts.isEmpty && Set(additions.document.explorationQuestions.map(\.id)) == [original.id, separate.id],
+        "First merge must preserve questions independently added on both devices")
+}
+
+func checkScheduleMergeCoalescesConcurrentGrowthTreeCreationTimes() throws {
+    let earlier = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let later = earlier.addingTimeInterval(45)
+    let rootID = "growth-root"
+    let seedIDs = (0..<6).map { "growth-seed-\($0)" }
+    func tasks(at date: Date) -> [V2Task] {
+        var result = [V2Task(id: rootID, title: "学习 ETF", kind: .goal, createdAt: date, updatedAt: date,
+            growth: .init(initialTaskIDs: seedIDs, colorKey: rootID))]
+        result += seedIDs.enumerated().map { index, id in
+            V2Task(id: id, parentID: rootID, title: "学习步骤 \(index + 1)", kind: .commitment,
+                createdAt: date, updatedAt: date, growth: .init(order: index, colorKey: id))
+        }
+        return result
+    }
+    func document(_ tasks: [V2Task]) -> V2ScheduleDocument {
+        .init(id: "schedule-growth", timeZoneIdentifier: "UTC", taskContexts: [], tasks: tasks,
+            planItems: [], executionSegments: [])
+    }
+    let empty = document([])
+    let merged = try V2ScheduleMerge.merge(base: empty, local: document(tasks(at: earlier)),
+        remote: document(tasks(at: later)))
+    require(merged.conflicts.isEmpty && merged.document.tasks.count == 7,
+        "Offline conversion of the same exploration must not duplicate or conflict on its deterministic tree IDs")
+    require(merged.document.tasks.allSatisfy { $0.createdAt == earlier && $0.updatedAt == later },
+        "Concurrent growth-tree timestamps use earliest createdAt and latest updatedAt")
 }
 
 func checkScheduleMarkdownOvernightAndExecutionIntegrity() throws {

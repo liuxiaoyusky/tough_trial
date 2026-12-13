@@ -45,6 +45,13 @@ enum V2OpenAIRequestCompatibility {
         for (key, value) in fields {
             result[key] = value
         }
+        if capability.kind == .azureReasoning {
+            result["max_completion_tokens"] = max(
+                result["max_completion_tokens"] as? Int ?? 0,
+                result.removeValue(forKey: "max_tokens") as? Int ?? 0
+            )
+            result["store"] = false
+        }
         return result
     }
 }

@@ -256,10 +256,24 @@ public struct V2AgentSafeSearchQuery: Codable, Equatable, Sendable {
 
     public init?(_ rawValue: String) {
         guard rawValue.count <= 160,
-              !rawValue.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-              !rawValue.unicodeScalars.contains(where: V2AgentTraceValueValidation.searchQueryDelimiters.contains) else {
+              !rawValue.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             return nil
         }
+
+        // Only the colon in a complete public-host site filter is permitted.
+        // Never strip arbitrary punctuation from a potentially sensitive query.
+        var validationWords: [String] = []
+        for word in rawValue.split(whereSeparator: \.isWhitespace) {
+            if word.lowercased().hasPrefix("site:") {
+                let host = String(word.dropFirst(5))
+                guard Self.isPublicSiteHost(host) else { return nil }
+                validationWords.append(host)
+            } else {
+                validationWords.append(String(word))
+            }
+        }
+        guard !validationWords.joined(separator: " ").unicodeScalars
+            .contains(where: V2AgentTraceValueValidation.searchQueryDelimiters.contains) else { return nil }
 
         let value = rawValue.trimmingCharacters(in: .whitespaces)
         let lowercased = value.lowercased()
@@ -283,11 +297,25 @@ public struct V2AgentSafeSearchQuery: Codable, Equatable, Sendable {
               value.count <= 160,
               !credentialMarkers.contains(where: lowercased.contains),
               !V2AgentTraceValueValidation.containsLongTokenLikeRun(value),
-              !V2AgentTraceValueValidation.containsJWTLikeRun(value) else {
+              !V2AgentTraceValueValidation.containsJWTLikeRun(value),
+              V2AgentTraceSanitizer.redact(value) == value else {
             return nil
         }
 
-        self.value = V2AgentTraceSanitizer.redact(value)
+        self.value = value
+    }
+
+    private static func isPublicSiteHost(_ host: String) -> Bool {
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+        let letters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        guard host.count <= 253, labels.count >= 2, let suffix = labels.last, suffix.count >= 2,
+              suffix.unicodeScalars.allSatisfy(letters.contains),
+              labels.allSatisfy({ !$0.isEmpty && $0.count <= 63 && $0.first != "-" && $0.last != "-"
+                  && $0.unicodeScalars.allSatisfy(allowed.contains) }),
+              let url = URL(string: "https://" + host) else { return false }
+        do { try V2WebURLPolicy.validate(url); return true }
+        catch { return false }
     }
 
     public var displayText: String { value }

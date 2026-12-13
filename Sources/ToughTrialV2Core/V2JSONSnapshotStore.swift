@@ -35,10 +35,10 @@ public struct V2JSONSnapshotStore: Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
         var snapshot = try decoder.decode(V2AppSnapshot.self, from: data)
-        if snapshot.schemaVersion == 1 {
+        if (1..<V2AppSnapshot.currentSchemaVersion).contains(snapshot.schemaVersion) {
             // Keep the exact pre-migration bytes. A failed backup/save leaves
             // the old file authoritative and stops startup instead of resetting it.
-            let backup = fileURL.appendingPathExtension("schema-1.backup")
+            let backup = fileURL.appendingPathExtension("schema-\(snapshot.schemaVersion).backup")
             if !fileManager.fileExists(atPath: backup.path) {
                 try data.write(to: backup, options: .withoutOverwriting)
             }

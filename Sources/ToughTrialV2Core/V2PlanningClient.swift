@@ -784,6 +784,8 @@ fileprivate extension V2RemotePlanningClient {
         不替用户决定如何执行，不做容量冲突或任务替换，不把任何内容视为已保存。
         可以同时建议拆解任务与安排日期；已有任务只能使用输入中给出的 ID。
         day_offset 从 reference_date 的当天算起。没有明确时间时使用 null。
+        start_minute 为 null 时，duration_minutes 也必须为 null；不能只提供时长而没有开始时间。
+        用户只给预计用时但未指定钟点时，把预计用时保留在 summary 或 decisions 中，不猜测开始时间。
         """
     }
 
