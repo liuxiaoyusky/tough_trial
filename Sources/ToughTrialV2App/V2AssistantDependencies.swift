@@ -76,6 +76,7 @@ struct V2AssistantDependencies: Sendable {
     var applySchedule: @MainActor @Sendable (V2ScheduleProposal, V2AppSnapshot, String, Date) throws -> V2ScheduleReceipt = { _, _, _, _ in
         throw V2AssistantTurnError.scheduleUnavailable
     }
+    var scheduleReminderSummary: @MainActor @Sendable (V2ScheduleReceipt) async -> String? = { _ in nil }
     var scheduleReceipt: @MainActor @Sendable (String) -> V2ScheduleReceipt? = { _ in nil }
     var undoSchedule: @MainActor @Sendable (String, Date) throws -> V2ScheduleReceipt = { _, _ in
         throw V2AssistantTurnError.scheduleUnavailable

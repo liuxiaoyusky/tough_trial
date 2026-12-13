@@ -176,6 +176,20 @@ extension V2AssistantStore {
                 for partIndex in workspace.sessions[index].messages[messageIndex].parts.indices {
                     if case let .schedule(existing) = workspace.sessions[index].messages[messageIndex].parts[partIndex], existing.id == card.id {
                         workspace.sessions[index].messages[messageIndex].parts[partIndex] = .schedule(card)
+                        let statusText: String?
+                        switch card.status {
+                        case .applied: statusText = "已更新日程。下面是实际修改，可整次撤销。"
+                        case .cancelled: statusText = "这次修改已取消，未保存日程。"
+                        default: statusText = nil
+                        }
+                        if let statusText {
+                            for textIndex in workspace.sessions[index].messages[messageIndex].parts.indices {
+                                if case .text(let text) = workspace.sessions[index].messages[messageIndex].parts[textIndex],
+                                   ["已整理好，确认后执行。", "请检查下面的修改，确认后执行。"].contains(text) {
+                                    workspace.sessions[index].messages[messageIndex].parts[textIndex] = .text(statusText)
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -13,12 +13,33 @@ final class V2AppStore: ObservableObject {
     @Published var isPlanPresented = false
     @Published var zenSession: V2ActiveSession?
     @Published private(set) var planningSourceTask: V2TaskNode?
+    @Published var completionUndoNotice: V2TaskCompletionNotice?
+    var completionUndoExpiry: Task<Void, Never>?
     @Published var errorMessage: String?
+    @Published var dailyRulesError: String?
+    private var projectedRevision: UInt64?
+    private var clockRevision: UInt64?
+    private var clockDay = Date.distantPast..<Date.distantPast
+    var dailyGenerationRules: [V2RecurringRule]?
+    var dailyGenerationDays: [String] = []
+    var dailyGenerationPlanIDs = Set<String>()
+    var isEnsuringDailyPlans = false
+    #if DEBUG
+    var dailyRulesTestDate: Date?
+    #endif
     @Published var highlightedScheduleIDs = Set<String>() {
         didSet { scheduleHighlightExpiresAt = highlightedScheduleIDs.isEmpty ? nil : Date().addingTimeInterval(8) }
     }
     private var scheduleHighlightExpiresAt: Date?
     @Published var isScheduleSyncing = false
+    @Published var isPreparingScheduleSync = false
+    @Published var isCaptureSyncing = false
+    @Published var captureSyncError: String?
+    @Published var captureSyncMessage: String?
+    #if DEBUG
+    var syncStatusTestTransport: V2SyncStatusUITestTransport?
+    var captureSyncTestTransport: V2CaptureSyncUITestTransport?
+    #endif
     @Published var scheduleSyncMessage: String?
     @Published var scheduleSyncError: String?
     @Published var pendingScheduleConflict: V2PendingScheduleConflict?
@@ -35,20 +56,44 @@ final class V2AppStore: ObservableObject {
     @Published private(set) var planningFailureMessage: String?
     @Published private(set) var aiProviderSettings = V2AIProviderSettings.defaults
     @Published private(set) var aiModelCatalog = V2AIModelCatalogState()
-    @Published private(set) var isRefreshingAIModels = false
     @Published private(set) var memoryRecords: [V2UserMemoryRecord] = []
     @Published private(set) var memoryIssueMessage: String?
     @Published private(set) var dreamingCandidates: [V2DreamingCandidate] = []
+    @Published var explorationSnapshot = V2ExplorationSnapshot.empty
+    @Published var explorationIssueMessage: String?
+    var explorationJSONStore: V2ExplorationJSONStore?
+
+    lazy var activityClassifier = V2ActivityClassificationModel(
+        engine: engine,
+        fileURL: transcriptionDirectory.deletingLastPathComponent().appendingPathComponent("activity-tag-batch.json"),
+        client: { [weak self] in
+            guard V2ReleaseScope.allows(moduleID: "core.assistant"), let self, self.aiProviderSettings.isEnabled else {
+                throw V2AIProviderSettingsError.invalidValue("请先在设置中连接 AI 服务")
+            }
+            return V2OpenAICompatibleActivityTagClient(configuration: try self.aiProviderSettings.agentConfiguration())
+        }, onChange: { [weak self] in self?.refreshProjection(at: Date()) })
 
     let engine: V2Engine
+    let transcriptionDirectory: URL
     private var planningClient: any V2PlanningClient
     private let aiModelCatalogClient: any V2AIModelCatalogClient
     let memoryEngine: V2MemoryEngine
     var scheduleReminderTask: Task<Void, Never>?
     var foregroundScheduleSyncTask: Task<Void, Never>?
+    var foregroundCaptureSyncTask: Task<Void, Never>?
+    var captureSyncEpoch = 0
     var isStoppingServices = false
     var isDrainingModuleOutbox = false
     var moduleSceneActive = true
+    lazy var alarmService: V2AlarmService = {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TESTING"] == "1" {
+            return V2AlarmService(fileURL: transcriptionDirectory.appendingPathComponent("device-alarms.json"))
+        }
+        #endif
+        return V2AlarmService(fileURL: transcriptionDirectory.deletingLastPathComponent().appendingPathComponent("device-alarms.json"))
+    }()
+    lazy var clockAlarmService = V2ClockAlarmService(fileURL: transcriptionDirectory.appendingPathComponent("clock-alarm-operations.json"))
     let notificationService: V2NotificationService
     private let liveActivityService = V2LiveActivityService()
     let calendar: Calendar
@@ -72,6 +117,8 @@ final class V2AppStore: ObservableObject {
         memoryEngine injectedMemoryEngine: V2MemoryEngine? = nil,
         aiProviderSettings injectedAIProviderSettings: V2AIProviderSettings? = nil,
         memoryStoreURL: URL? = nil,
+        explorationStoreURL: URL? = nil,
+        transcriptionDirectory: URL? = nil,
         initialState: V2PrototypeState = .empty(),
         notificationService: V2NotificationService? = nil,
         calendar: Calendar = .current
@@ -92,6 +139,27 @@ final class V2AppStore: ObservableObject {
         let hasDebugAIConfiguration = false
         #endif
         self.state = initialState
+        do {
+            let fileURL: URL?
+            if let explorationStoreURL {
+                fileURL = explorationStoreURL
+            } else if isUITestMode || (injectedEngine != nil && memoryStoreURL == nil) {
+                fileURL = nil
+            } else if let memoryStoreURL {
+                fileURL = memoryStoreURL.deletingLastPathComponent()
+                    .appendingPathComponent("exploration-questions.json", isDirectory: false)
+            } else {
+                fileURL = try V2ExplorationJSONStore.defaultFileURL()
+            }
+            let store = V2ExplorationJSONStore(fileURL: fileURL)
+            self.explorationSnapshot = try store.loadOrCreateEmpty()
+            self.explorationJSONStore = store
+        } catch {
+            self.explorationSnapshot = .empty
+            self.explorationJSONStore = nil
+            self.explorationIssueMessage = "探索问题无法读取，原文件已保留。修复前不会覆盖。"
+        }
+        self.transcriptionDirectory = transcriptionDirectory ?? V2TranscriptionStore.defaultDirectory
         self.notificationService = notificationService ?? V2NotificationService()
         self.calendar = calendar
         self.allowsPlanningWithoutSavedAIService =
@@ -180,8 +248,19 @@ final class V2AppStore: ObservableObject {
         self.memoryEngine.moduleRuntime = self.engine.moduleRuntime
         self.memoryRecords = self.memoryEngine.activeRecords()
 
-        self.engine.onCommandCommitted = { descriptor in
+        if self.explorationJSONStore != nil {
+            do {
+                if self.canWrite { try self.migrateLegacyExplorationIfNeeded() }
+            } catch {
+                self.explorationIssueMessage = "探索问题迁移未完成，旧文件已保留。下次启动会继续尝试。"
+            }
+        } else {
+            self.explorationSnapshot = .init(questions: self.engine.snapshot.explorationQuestions)
+        }
+
+        self.engine.onCommandCommitted = { [weak self] descriptor in
             Task { @MainActor in
+                self?.activityClassifier.observeNewTasks()
                 V2UsageTrace.shared.record(.init(kind: .commandApplied, moduleID: descriptor.moduleID, commandID: descriptor.id))
             }
         }
@@ -190,9 +269,22 @@ final class V2AppStore: ObservableObject {
             guard self.saveRecall() else { throw V2CaptureError.persistenceFailure }
         }
 
+        if canWrite, !engine.snapshot.activityTags.contains(where: { $0.id == V2ActivityTag.health.id || V2ActivityTag.normalizedName($0.name) == "健康" }) {
+            do { _ = try engine.createActivityTag(name: V2ActivityTag.health.name, group: V2ActivityTag.health.group,
+                description: V2ActivityTag.health.description, expectedCatalogRevision: engine.snapshot.activityTagCatalogRevision) }
+            catch { errorMessage = error.localizedDescription }
+        }
+        ensureDailyPlansIfNeeded(at: Date())
         refreshProjection(at: Date())
+        updateClock(at: Date())
         loadRecallDay(Date(), now: Date())
+        activityClassifier.resumeAutomatic()
         syncLiveActivityForFocusedSession()
+        #if DEBUG
+        if environment["TOUGH_TRIAL_ENABLE_CAPTURE_SYNC"] == "1", !isUITestMode {
+            setCaptureSynchronizationEnabled(true)
+        }
+        #endif
     }
 
     deinit {
@@ -201,6 +293,7 @@ final class V2AppStore: ObservableObject {
     }
 
     @Published var assistantReturnTaskID: String?
+    @Published var taskNavigation: V2TaskNavigation?
 
     func openPlanAgent() {
         guard V2PluginStore.shared.enabled("assistant") else { errorMessage = "助手已停用，可在功能与插件中开启。"; return }
@@ -267,20 +360,6 @@ final class V2AppStore: ObservableObject {
         saveCurrentPlanDraft(at: date)
     }
 
-    var visibleAIModels: [V2AIModel] {
-        guard isUsingSiliconFlow else { return [] }
-        return aiModelCatalog.visibleModels
-    }
-
-    var selectedAIModelID: String? {
-        guard isUsingSiliconFlow else {
-            return aiProviderSettings.isEnabled ? aiProviderSettings.model : nil
-        }
-        return aiModelCatalog.isSelectedModelAvailable
-            ? aiModelCatalog.selectedModelID
-            : nil
-    }
-
     var hasConnectedAIService: Bool {
         let hasKey = !aiProviderSettings.apiKey
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -325,6 +404,7 @@ final class V2AppStore: ObservableObject {
         planningProviderLabel = resolvedPlanningClient.providerLabel
         planningFailureMessage = nil
         errorMessage = nil
+        activityClassifier.resumeAutomatic()
     }
 
     func fetchConfigurationModels(apiKey: String) async throws -> [V2AIModel] {
@@ -332,90 +412,6 @@ final class V2AppStore: ObservableObject {
     }
 
     func saveConfigurationCatalog(_ catalog: V2AIModelCatalogState) throws {
-        try V2AIModelCatalogStore.save(catalog)
-        aiModelCatalog = catalog
-    }
-
-    func connectSiliconFlow(apiKey: String, at date: Date = Date()) async throws {
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else {
-            throw V2AIModelCatalogClientError.missingAPIKey
-        }
-        guard !isRefreshingAIModels else { return }
-
-        isRefreshingAIModels = true
-        defer { isRefreshingAIModels = false }
-
-        let models = try await aiModelCatalogClient.fetchModels(apiKey: key)
-        var catalog = aiModelCatalog
-        catalog.applySuccessfulSync(models: models, at: date)
-
-        var settings = aiProviderProfile(for: .siliconFlow)
-        let previousModel = settings.model
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if catalog.selectedModelID == nil,
-           models.contains(where: { $0.id == previousModel }) {
-            try catalog.selectModel(id: previousModel)
-        }
-
-        settings.apiKey = key
-        settings.provider = .siliconFlow
-        settings.baseURL = V2AIProviderSettings.siliconFlowBaseURL
-        if catalog.isSelectedModelAvailable, let selectedModelID = catalog.selectedModelID {
-            settings.model = selectedModelID
-            settings.isEnabled = true
-        } else {
-            settings.isEnabled = false
-        }
-
-        let basePlanningClient = try Self.makePlanningClient(settings: settings)
-        try V2AIProviderSettingsStore.save(settings)
-        try V2AIModelCatalogStore.save(catalog)
-
-        aiProviderSettings = settings
-        aiProviderProfiles[settings.provider] = settings
-        aiModelCatalog = catalog
-        let resolvedPlanningClient = V2ValidatedPlanningClient(client: basePlanningClient)
-        planningClient = resolvedPlanningClient
-        planningProviderLabel = resolvedPlanningClient.providerLabel
-        planningFailureMessage = nil
-        errorMessage = nil
-    }
-
-    func refreshSiliconFlowModels(at date: Date = Date()) async throws {
-        try await connectSiliconFlow(
-            apiKey: aiProviderProfile(for: .siliconFlow).apiKey,
-            at: date
-        )
-    }
-
-    func selectAIModel(id: String) throws {
-        var catalog = aiModelCatalog
-        try catalog.selectModel(id: id)
-
-        var settings = aiProviderProfile(for: .siliconFlow)
-        settings.isEnabled = true
-        settings.provider = .siliconFlow
-        settings.baseURL = V2AIProviderSettings.siliconFlowBaseURL
-        settings.model = id
-
-        let basePlanningClient = try Self.makePlanningClient(settings: settings)
-        try V2AIProviderSettingsStore.save(settings)
-        try V2AIModelCatalogStore.save(catalog)
-
-        aiProviderSettings = settings
-        aiProviderProfiles[settings.provider] = settings
-        aiModelCatalog = catalog
-        let resolvedPlanningClient = V2ValidatedPlanningClient(client: basePlanningClient)
-        planningClient = resolvedPlanningClient
-        planningProviderLabel = resolvedPlanningClient.providerLabel
-        planningFailureMessage = nil
-        errorMessage = nil
-    }
-
-    func setAIModelVisible(id: String, isVisible: Bool) throws {
-        var catalog = aiModelCatalog
-        try catalog.setModelHidden(id: id, isHidden: !isVisible)
         try V2AIModelCatalogStore.save(catalog)
         aiModelCatalog = catalog
     }
@@ -431,6 +427,7 @@ final class V2AppStore: ObservableObject {
         planningProviderLabel = resolvedPlanningClient.providerLabel
         planningFailureMessage = nil
         errorMessage = nil
+        activityClassifier.cancel()
     }
 
     func submitPlanPrompt(_ prompt: String, at date: Date = Date()) async {
@@ -904,17 +901,34 @@ final class V2AppStore: ObservableObject {
                 "- \(String($0.title.prefix(180))) [\(Self.assistantDateLabel($0.date, calendar: calendar))]"
             }
 
-        let memoryLines = memoryEngine.activeStatements(at: date)
+        let memoryLines = (V2PluginStore.shared.enabled("notes") ? memoryEngine.activeStatements(at: date) : [])
             .filter { matches($0, categoryTerms: ["记忆", "memory", "资料"]) }
             .prefix(5)
             .map { "- \(String($0.prefix(240)))" }
 
         var sections: [String] = []
+        let asksForTranscription = ["转录", "逐字稿", "录音", "视频", "语音文件", "transcript", "audio", "video"]
+            .contains(where: normalizedQuery.contains)
+        if engine.moduleRuntime.availability("core.transcription").isActive,
+           V2PluginStore.shared.enabled("transcription") {
+            do {
+                let records = try V2TranscriptionStore.readRecords(directory: transcriptionDirectory)
+                let matches = V2TranscriptionAssistant.search(records, query: query, at: date)
+                if matches.totalMatches > 0 {
+                    sections.append(try matches.json())
+                } else if asksForTranscription {
+                    sections.append("未找到精确关键词；以下是最近转录的候选索引，请按引用读取核对：\n"
+                        + (try V2TranscriptionAssistant.search(records, at: date).json()))
+                }
+            } catch {
+                sections.append("本机转录库读取失败，不能据此断言没有记录。请到转录页检查。")
+            }
+        } else if asksForTranscription { sections.append("转录已停用，请在功能与插件开启后查询。") }
         if !taskLines.isEmpty { sections.append("任务\n" + taskLines.joined(separator: "\n")) }
         if !planLines.isEmpty { sections.append("计划\n" + planLines.joined(separator: "\n")) }
         if !memoryLines.isEmpty { sections.append("Memory\n" + memoryLines.joined(separator: "\n")) }
-        guard !sections.isEmpty else { return "未找到相关本地资料。" }
-        return String(sections.joined(separator: "\n\n").prefix(4_000))
+        guard !sections.isEmpty else { return "在任务、规划、记忆和已启用的本机转录索引中未找到匹配；这不代表其他模块没有资料。" }
+        return String(sections.joined(separator: "\n\n").prefix(8_000))
     }
 
     @discardableResult
@@ -1060,9 +1074,29 @@ final class V2AppStore: ObservableObject {
                 return
             }
             guard !Task.isCancelled, !isStoppingServices else { return }
-            refreshProjection(at: Date())
+            updateClock(at: Date())
             await drainModuleOutbox()
         }
+    }
+
+    func updateClock(at date: Date) {
+        let now = dailyRulesNow(date)
+        expireScheduleHighlights(at: now)
+        let dayChanged = !clockDay.contains(now)
+        guard dayChanged || clockRevision != engine.revision else { return }
+        ensureDailyPlansIfNeeded(at: now)
+        if (dayChanged && clockRevision != nil) || projectedRevision != engine.revision {
+            refreshProjection(at: now)
+        }
+        clockRevision = engine.revision
+        // The device and a daily rule can cross midnight at different times.
+        let calendars = [calendar] + engine.snapshot.recurringRules.map(\.calendar)
+        let days = calendars.compactMap { $0.dateInterval(of: .day, for: now) }
+        clockDay = (days.map(\.start).max() ?? now)..<(days.map(\.end).min() ?? now)
+    }
+
+    func refreshCommittedChanges() {
+        if projectedRevision != engine.revision { refreshProjection(at: Date()) }
     }
 
     func dismissError() {
@@ -1090,6 +1124,7 @@ final class V2AppStore: ObservableObject {
 
     func todayRunningSession(for item: V2TimelineItem) -> V2ActiveSession? {
         todayRunningSessions.first { session in
+            if dailyPlan(for: item) != nil { return session.planItemID == item.planItemID }
             if let planID = item.planItemID, session.planItemID == planID { return true }
             if let taskID = item.taskID { return session.taskID == taskID }
             return item.id.hasPrefix("execution-session-\(session.id)-")
@@ -1194,15 +1229,17 @@ final class V2AppStore: ObservableObject {
         source: V2ExecutionSegment.Source = .normal,
         at date: Date = Date()
     ) {
+        let date = dailyRulesNow(date)
         guard item.kind == .task else { return }
         if let paused = state.activeSessions.first(where: { session in
-            session.status == .paused && (item.taskID != nil ? session.taskID == item.taskID : session.planItemID == item.planItemID && item.planItemID != nil)
+            if dailyPlan(for: item) != nil { return session.status == .paused && session.planItemID == item.planItemID }
+            return session.status == .paused && (item.taskID != nil ? session.taskID == item.taskID : session.planItemID == item.planItemID && item.planItemID != nil)
         }) {
             focusedSessionID = paused.id
             toggleSession(paused.id, at: date)
             return
         }
-        guard let segment = mutate(at: date, {
+        guard let segment = mutate(at: date, refresh: false, {
             try engine.startExecution(
                 taskID: item.taskID,
                 title: item.title,
@@ -1214,13 +1251,12 @@ final class V2AppStore: ObservableObject {
             return
         }
         focusedSessionID = segment.logicalSessionID
-        state.selectedTaskID = item.taskID
-        state.selectedTimelineItemID = item.id
-        refreshProjection(at: date)
+        refreshProjection(at: date, selecting: item)
         syncLiveActivityForFocusedSession()
     }
 
     func toggleSession(_ id: String, at date: Date = Date()) {
+        let date = dailyRulesNow(date)
         guard let session = state.activeSessions.first(where: { $0.id == id }) else { return }
         switch session.status {
         case .running:
@@ -1237,6 +1273,7 @@ final class V2AppStore: ObservableObject {
 
     @discardableResult
     func endSession(_ id: String, at date: Date = Date()) -> Bool {
+        let date = dailyRulesNow(date)
         let endingSession = state.activeSessions.first(where: { $0.id == id })
         let result: Void? = mutate(at: date) {
             try engine.stopExecutionSession(sessionID: id, at: date)
@@ -1254,16 +1291,19 @@ final class V2AppStore: ObservableObject {
 
     func completeTodayItem(_ item: V2TimelineItem, at date: Date = Date()) {
         guard item.kind == .task else { return }
+        if let plan = dailyPlan(for: item) {
+            if setDailyPlanStatus(plan.id, status: .completed, at: date) != nil { clearTodaySelection() }
+            return
+        }
+        if let taskID = item.taskID {
+            if setTaskCompletion(taskID: taskID, completed: true, at: date) != nil { clearTodaySelection() }
+            return
+        }
         let ending = todayRunningSessions.filter { session in
             item.taskID.map { session.taskID == $0 } ?? (item.planItemID != nil && session.planItemID == item.planItemID)
         }
         let result: Void? = mutate(at: date) {
-            try engine.completeTodayItem(
-                planItemID: item.planItemID,
-                taskID: item.taskID,
-                at: date,
-                finishExecution: true
-            )
+            try engine.completeTodayItem(planItemID: item.planItemID, taskID: nil, at: date, finishExecution: true)
         }
         if result != nil {
             clearTodaySelection()
@@ -1274,14 +1314,38 @@ final class V2AppStore: ObservableObject {
         }
     }
 
+    func endCompletedTaskActivities(_ ending: [V2ActiveSession]) {
+        Task {
+            for session in ending { await liveActivityService.end(session: session) }
+            if let next = todayRunningSessions.first { try? await liveActivityService.sync(session: next) }
+        }
+    }
+
+    func setGrowthTaskCompletion(_ original: V2Task, completed: Bool, at date: Date = Date()) throws -> V2ScheduleReceipt {
+        let ending = state.activeSessions.filter { $0.taskID == original.id }
+        let receipt = try engine.setGrowthTaskCompletion(original, completed: completed, at: date, calendar: calendar)
+        refreshProjection(at: date)
+        if completed {
+            Task {
+                for session in ending { await liveActivityService.end(session: session) }
+                if let next = todayRunningSessions.first { try? await liveActivityService.sync(session: next) }
+            }
+        }
+        return receipt
+    }
+
     func restoreTodayItem(_ item: V2TimelineItem, at date: Date = Date()) {
         guard item.kind == .task else { return }
+        if let plan = dailyPlan(for: item) {
+            _ = setDailyPlanStatus(plan.id, status: .planned, at: date)
+            return
+        }
         _ = mutate(at: date) {
-            try engine.restoreTodayItem(
-                planItemID: item.planItemID,
-                taskID: item.taskID,
-                at: date
-            )
+            if let taskID = item.taskID {
+                _ = try engine.setTaskCompletion(taskID: taskID, completed: false, at: date, calendar: calendar)
+            } else {
+                try engine.restoreTodayItem(planItemID: item.planItemID, taskID: nil, at: date)
+            }
         }
         state.selectedTaskID = item.taskID
         state.selectedTimelineItemID = item.id
@@ -1293,6 +1357,8 @@ final class V2AppStore: ObservableObject {
         title: String,
         at date: Date = Date()
     ) {
+        let date = dailyRulesNow(date)
+        let planItemID = taskID.flatMap { engine.dailyPlanItem(taskID: $0, at: dailyRulesNow(date))?.id } ?? planItemID
         if let existing = state.activeSessions.first(where: {
             if let planItemID {
                 return $0.planItemID == planItemID
@@ -1304,14 +1370,17 @@ final class V2AppStore: ObservableObject {
                 && $0.taskID == nil
                 && $0.title == title
         }) {
+            if existing.status == .paused {
+                guard mutate(at: date, { try engine.resumeExecutionSession(sessionID: existing.id, at: date) }) != nil else { return }
+            }
             focusedSessionID = existing.id
             zenSessionID = existing.id
-            zenSession = existing
+            zenSession = state.activeSessions.first { $0.id == existing.id }
             syncLiveActivityForFocusedSession()
             return
         }
 
-        guard let segment = mutate(at: date, {
+        guard let segment = mutate(at: date, refresh: false, {
             try engine.startExecution(
                 taskID: taskID,
                 title: title,
@@ -1362,31 +1431,55 @@ final class V2AppStore: ObservableObject {
         await liveActivityService.endAll()
     }
 
-    func refreshProjection(at now: Date) {
+    private func expireScheduleHighlights(at now: Date) {
         if let expiry = scheduleHighlightExpiresAt, now >= expiry {
             withAnimation(.easeOut(duration: 0.4)) { highlightedScheduleIDs = [] }
         }
+    }
+
+    func refreshProjection(at date: Date, selecting item: V2TimelineItem? = nil) {
+        let now = dailyRulesNow(date)
+        projectedRevision = engine.revision
+        refreshExplorationSnapshot()
+        expireScheduleHighlights(at: now)
         let today = engine.todaySnapshot(date: now, now: now, calendar: calendar)
         pendingPlanDrafts = engine.snapshot.planDrafts
             .filter { $0.status == .draft }
             .sorted { $0.updatedAt > $1.updatedAt }
         var next = state
-        next.tasks = projectedTasks(through: now)
+        if let item {
+            next.selectedTaskID = item.taskID
+            next.selectedTimelineItemID = item.id
+        }
+        let dayStart = calendar.startOfDay(for: now)
+        var totals: [String: TimeInterval] = [:]
+        var todayTotals: [String: TimeInterval] = [:]
+        for segment in engine.snapshot.executionSegments {
+            guard let id = segment.taskID else { continue }
+            totals[id, default: 0] += segment.duration(through: now)
+            let end = min(segment.endAt ?? now, now)
+            if end > dayStart {
+                todayTotals[id, default: 0] += max(0, end.timeIntervalSince(max(segment.startAt, dayStart)))
+            }
+        }
+        next.tasks = projectedTasks(through: now, totals: totals)
+        let plans = Dictionary(uniqueKeysWithValues: engine.snapshot.planItems.map { ($0.id, $0) })
         let taskTitles = Dictionary(uniqueKeysWithValues: engine.snapshot.tasks.map { ($0.id, $0.title) })
         next.timelineItems = today.items.map { item in
-            V2TimelineItem(
+            let plan = item.planItemID.flatMap { plans[$0] }
+            return V2TimelineItem(
                 id: item.id,
                 kind: item.kind == .task ? .task : .executionRecord,
                 planItemID: item.planItemID,
                 timeLabel: item.plannedAt.map(Self.shortTime) ?? "今天",
-                title: item.kind == .task ? (item.taskID.flatMap { taskTitles[$0] } ?? item.title) : item.title,
+                title: item.kind == .task && plan?.dailyOccurrence == nil
+                    ? (item.taskID.flatMap { taskTitles[$0] } ?? item.title) : item.title,
                 detail: item.taskID.map { taskID in
-                    let todaySeconds = engine.executionSegments(on: now, calendar: calendar)
-                        .filter { $0.taskID == taskID }
-                        .reduce(0.0) { total, segment in
-                            total + max(0, min(segment.endAt ?? now, now).timeIntervalSince(max(segment.startAt, calendar.startOfDay(for: now))))
-                        }
-                    return "累计 \(Self.durationText(engine.spentDuration(taskID: taskID, through: now))) · 今日 \(Self.durationText(todaySeconds))"
+                    let timing = "累计 \(Self.durationText(totals[taskID, default: 0])) · 今日 \(Self.durationText(todayTotals[taskID, default: 0]))"
+                    if let occurrence = plan?.dailyOccurrence {
+                        return [occurrence.localDay, plan?.note ?? occurrence.originalNote, timing].filter { !$0.isEmpty }.joined(separator: "\n")
+                    }
+                    return timing
                 } ?? Self.todayDetail(for: item),
                 taskID: item.taskID,
                 isDone: item.isDone
@@ -1407,6 +1500,7 @@ final class V2AppStore: ObservableObject {
                 totalElapsed: totalSeconds / 60,
                 currentElapsedSeconds: currentSeconds,
                 totalElapsedSeconds: totalSeconds,
+                sampledAt: now,
                 status: session.status == .running ? .running : .paused
             )
         }
@@ -1418,7 +1512,9 @@ final class V2AppStore: ObservableObject {
         } else {
             focusedSessionID = sessions.first?.id
         }
-        next.activeSessions = sessions
+        // Conflicting legacy/offline timers are presented for explicit reconciliation,
+        // never as several normally running hero cards.
+        next.activeSessions = engine.openExecutionSegments().count > 1 ? [] : sessions
 
         if let selectedTaskID = next.selectedTaskID,
            !next.flattenTasks().contains(where: { $0.id == selectedTaskID }) {
@@ -1511,12 +1607,14 @@ final class V2AppStore: ObservableObject {
         )
     }
 
-    private func projectedTasks(through now: Date) -> [V2TaskNode] {
-        let tasks = engine.snapshot.tasks.filter { $0.status != .archived }
+    private func projectedTasks(through now: Date, totals: [String: TimeInterval]) -> [V2TaskNode] {
+        let tasks = engine.snapshot.dailyTaskPresentation(at: now).filter { $0.status != .archived }
         let contextByID = Dictionary(uniqueKeysWithValues: engine.snapshot.taskContexts.map { ($0.id, $0) })
+        let ids = Set(tasks.map(\.id))
+        let byParent = Dictionary(grouping: tasks, by: \.parentID)
         let roots = tasks.filter { task in
             guard let parentID = task.parentID else { return true }
-            return !tasks.contains(where: { $0.id == parentID })
+            return !ids.contains(parentID)
         }
 
         func node(_ task: V2Task, visited: Set<String>) -> V2TaskNode {
@@ -1526,8 +1624,7 @@ final class V2AppStore: ObservableObject {
                 children = []
             } else {
                 let nextVisited = visited.union([task.id])
-                children = tasks
-                    .filter { $0.parentID == task.id }
+                children = (byParent[task.id] ?? [])
                     .sorted { $0.createdAt < $1.createdAt }
                     .map { node($0, visited: nextVisited) }
             }
@@ -1538,7 +1635,7 @@ final class V2AppStore: ObservableObject {
                 goal: context?.title ?? "未归类",
                 colorName: context?.colorName ?? "teal",
                 status: Self.prototypeStatus(task.status),
-                spentMinutes: Int(engine.spentDuration(taskID: task.id, through: now) / 60),
+                spentMinutes: Int(totals[task.id, default: 0] / 60),
                 children: children
             )
         }
@@ -1566,17 +1663,18 @@ final class V2AppStore: ObservableObject {
             }
             return V2ScheduledTask(
                 id: item.id,
-                title: task?.title ?? item.title,
-                detail: item.startAt == nil ? "仅确定日期，时间可以之后再安排。" : "已放在时间轴。",
+                title: item.dailyOccurrence == nil ? task?.title ?? item.title : item.title,
+                detail: item.dailyOccurrence == nil ? (item.startAt == nil ? "仅确定日期，时间可以之后再安排。" : "已放在时间轴。")
+                    : [item.dailyOccurrence!.localDay, item.status == .notCompleted ? "今天没做" : item.status == .completed ? "已完成" : "待完成", item.note ?? item.dailyOccurrence!.originalNote].filter { !$0.isEmpty }.joined(separator: " · "),
                 taskID: item.taskID,
                 date: item.date,
                 placement: placement,
-                isDone: task?.status == .done
+                isDone: item.dailyOccurrence == nil ? task?.status == .done : item.status == .completed || item.status == .notCompleted
             )
         }
     }
 
-    private func mutate<Result>(at date: Date, _ operation: () throws -> Result) -> Result? {
+    private func mutate<Result>(at date: Date, refresh: Bool = true, _ operation: () throws -> Result) -> Result? {
         guard canWrite else {
             errorMessage = startupErrorMessage
             return nil
@@ -1585,7 +1683,7 @@ final class V2AppStore: ObservableObject {
             let result = try operation()
             errorMessage = nil
             V2UsageTrace.shared.record(.init(kind: .manualEdit, source: .manual, at: date))
-            refreshProjection(at: date)
+            if refresh { refreshProjection(at: date) }
             return result
         } catch {
             errorMessage = Self.message(for: error)
@@ -1877,6 +1975,8 @@ final class V2AppStore: ObservableObject {
         switch error {
         case V2EngineError.taskCompleted(_):
             return "这个任务已经完成，恢复后才能再次开始。"
+        case V2EngineError.multipleRunningExecutions:
+            return "有多个未结束的计时，请先在今天页面选择保留哪一个。"
         case V2EngineError.taskAlreadyRunning(_):
             return "这个任务已经在计时。"
         case V2EngineError.blankTitle:

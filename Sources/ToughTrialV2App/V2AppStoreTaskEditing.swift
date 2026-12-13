@@ -6,10 +6,10 @@ extension V2AppStore {
         let snapshot = engine.snapshot
         let today = calendar.startOfDay(for: date)
         let runningPlans = Set(snapshot.executionSegments.filter { $0.endAt == nil }.compactMap(\.createdFromPlanItemID))
+        let unavailable = Set(snapshot.tasks.filter { $0.status == .done || $0.status == .archived }.map(\.id))
         return snapshot.planItems.filter { item in
-            let task = snapshot.tasks.first { $0.id == item.taskID }
-            return item.status == .planned && item.date >= today && !runningPlans.contains(item.id)
-                && task?.status != .done && task?.status != .archived
+            item.status == .planned && item.date >= today && !runningPlans.contains(item.id)
+                && item.taskID.map { !unavailable.contains($0) } != false
         }.sorted {
             if $0.date != $1.date { return $0.date < $1.date }
             return ($0.startAt ?? .distantFuture) < ($1.startAt ?? .distantFuture)
@@ -18,14 +18,28 @@ extension V2AppStore {
 
     @discardableResult
     func setPlanReminder(_ original: V2PlanItem, startAt: Date?, at date: Date = Date()) -> V2ScheduleReceipt? {
+        setPlanTime(original, startAt: startAt, requiresFutureTime: true, at: date)
+    }
+
+    func planCalendar(for item: V2PlanItem) -> Calendar {
+        guard let occurrence = item.dailyOccurrence else { return calendar }
+        var result = Calendar(identifier: .gregorian)
+        result.timeZone = TimeZone(identifier: occurrence.timeZoneIdentifier) ?? calendar.timeZone
+        return result
+    }
+
+    @discardableResult
+    func setPlanTime(_ original: V2PlanItem, startAt: Date?, requiresFutureTime: Bool = false,
+                     at date: Date = Date()) -> V2ScheduleReceipt? {
         taskChange(at: date) {
             guard planReminderItems(at: date).contains(where: { $0.id == original.id }),
                   let current = engine.snapshot.planItems.first(where: { $0.id == original.id }) else {
                 throw V2TaskEditingError.planUnavailable
             }
             guard current == original else { throw V2TaskEditingError.changed }
+            let calendar = planCalendar(for: original)
             let normalized = startAt.map { calendar.dateInterval(of: .minute, for: $0)!.start }
-            if let normalized, normalized <= date { throw V2TaskEditingError.pastReminder }
+            if requiresFutureTime, let normalized, normalized <= date { throw V2TaskEditingError.pastReminder }
             let formatter = DateFormatter()
             formatter.calendar = Calendar(identifier: .gregorian)
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -36,23 +50,8 @@ extension V2AppStore {
                 day: normalized.map(formatter.string(from:)),
                 startMinute: components.map { ($0.hour ?? 0) * 60 + ($0.minute ?? 0) },
                 clearTime: normalized == nil)
-            return try engine.applyScheduleProposal(.init(summary: normalized == nil ? "清除计划提醒时间" : "设置计划提醒时间",
+            return try engine.applyScheduleProposal(.init(summary: normalized == nil ? "清除计划时间" : "设置计划时间",
                 operations: [operation]), requestID: "plan-reminder:" + UUID().uuidString,
-                at: date, calendar: calendar, expectedSnapshot: engine.snapshot)
-        }
-    }
-
-    @discardableResult
-    func editTask(_ original: V2Task, title: String, note: String, at date: Date = Date()) -> V2ScheduleReceipt? {
-        taskChange(at: date) {
-            guard let current = engine.snapshot.tasks.first(where: { $0.id == original.id }), current.status != .archived else {
-                throw V2TaskEditingError.unavailable
-            }
-            guard current == original else { throw V2TaskEditingError.changed }
-            let proposal = V2ScheduleProposal(summary: "修改任务", operations: [
-                .init(kind: .updateTask, targetID: original.id, title: title, note: note)
-            ])
-            return try engine.applyScheduleProposal(proposal, requestID: "task-editor:" + UUID().uuidString,
                 at: date, calendar: calendar, expectedSnapshot: engine.snapshot)
         }
     }
@@ -62,7 +61,7 @@ extension V2AppStore {
         _ original: V2Task,
         title: String,
         note: String,
-        classification: V2TaskClassification,
+        classification: V2TaskClassification? = nil,
         at date: Date = Date()
     ) -> V2ScheduleReceipt? {
         taskChange(at: date) {
@@ -72,7 +71,7 @@ extension V2AppStore {
             }
             guard current == original else { throw V2TaskEditingError.changed }
 
-            return try engine.updateTaskClassification(
+            return try engine.updateTaskDocument(
                 id: original.id,
                 title: title,
                 note: note,
@@ -85,14 +84,41 @@ extension V2AppStore {
 
     @discardableResult
     func setTaskCompletion(taskID: String, completed: Bool, at date: Date = Date()) -> V2ScheduleReceipt? {
-        taskChange(at: date) {
+        if engine.snapshot.recurringRules.contains(where: { $0.taskID == taskID }),
+           let plan = engine.dailyPlanItem(taskID: taskID, at: dailyRulesNow(date)) {
+            return setDailyPlanStatus(plan.id, status: completed ? .completed : .planned, at: date)
+        }
+        let ending = state.activeSessions.filter { $0.taskID == taskID }
+        let receipt = taskChange(at: date) {
             try engine.setTaskCompletion(taskID: taskID, completed: completed, at: date, calendar: calendar)
         }
+        if receipt != nil && completed {
+            endCompletedTaskActivities(ending)
+        }
+        if let receipt, !receipt.changes.isEmpty {
+            completionUndoExpiry?.cancel()
+            completionUndoNotice = nil
+            if completed {
+                let title = engine.snapshot.tasks.first { $0.id == taskID }?.title ?? "任务"
+                completionUndoNotice = .init(id: receipt.id, title: title, expiresAt: Date().addingTimeInterval(5))
+                completionUndoExpiry = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    guard self?.completionUndoNotice?.id == receipt.id else { return }
+                    self?.completionUndoNotice = nil
+                }
+            }
+        }
+        return receipt
     }
 
     @discardableResult
     func undoTaskChange(receiptID: String, at date: Date = Date()) -> Bool {
-        taskChange(at: date) { try engine.undoScheduleReceipt(id: receiptID, at: date) } != nil
+        let succeeded = taskChange(at: date) { try engine.undoScheduleReceipt(id: receiptID, at: date) } != nil
+        if succeeded && completionUndoNotice?.id == receiptID {
+            completionUndoExpiry?.cancel()
+            completionUndoNotice = nil
+        }
+        return succeeded
     }
 
     private func taskChange(at date: Date, _ action: () throws -> V2ScheduleReceipt) -> V2ScheduleReceipt? {

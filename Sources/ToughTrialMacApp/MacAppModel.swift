@@ -11,7 +11,7 @@ final class MacAppModel: ObservableObject {
     let capture: V2CaptureStore
     let assistant: V2AssistantStore
     let directory: URL
-    @Published var page = MacPage.tasks
+    @Published var page = MacPage.today
     @Published var closeIssue: String?
     @Published private(set) var isShuttingDown = false
     private var clockTask: Task<Void, Never>?
@@ -19,6 +19,7 @@ final class MacAppModel: ObservableObject {
     func startServices() {
         guard !isShuttingDown, clockTask == nil else { return }
         store.reconcileStoppedModules()
+        store.refreshDailyPlans()
         store.startForegroundScheduleSync()
         clockTask = Task { [store] in
             await V2FinanceNotifications.shared.refresh(store.engine.snapshot.capture.finance?.plans ?? [])
@@ -30,7 +31,14 @@ final class MacAppModel: ObservableObject {
     init(directory: URL) throws {
         self.directory = directory
         workspace = try V2TaskWorkspace(directory: directory)
-        store = V2AppStore(engine: workspace.engine, memoryStoreURL: directory.appendingPathComponent("memory.json"))
+        store = V2AppStore(engine: workspace.engine, memoryStoreURL: directory.appendingPathComponent("memory.json"),
+            transcriptionDirectory: directory.appendingPathComponent("transcriptions", isDirectory: true))
+        #if DEBUG
+        try V2RecurringRulesUITestFixture.prepare(store)
+        try V2SyncStatusUITestFixture.prepare(store)
+        try V2CaptureSyncUITestFixture.prepare(store)
+        try V2GitHubFlowUITestFixture.prepare(store)
+        #endif
         capture = V2CaptureStore(appStore: store, assetDirectory: directory.appendingPathComponent("capture-assets", isDirectory: true))
         assistant = V2AssistantStore(dependencies: store.makeAssistantDependencies(),
             persistence: V2AssistantWorkspacePersistence(store: V2AgentWorkspaceJSONStore(fileURL: directory.appendingPathComponent("assistant.json"))),
@@ -42,7 +50,7 @@ final class MacAppModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.workspace.refreshExternalChanges()
-                self.store.refreshProjection(at: Date())
+                self.store.refreshCommittedChanges()
                 self.capture.refresh()
             }
         }
@@ -62,8 +70,19 @@ final class MacAppModel: ObservableObject {
     }
 
     func openSourceTask(_ id: String) {
+        if store.engine.snapshot.recurringRules.contains(where: { $0.taskID == id }) {
+            store.taskNavigation = .init(taskID: id, destination: .list, openDetails: true)
+            select(.tasks)
+            return
+        }
         guard workspace.select(id) else { closeIssue = workspace.issue; return }
         select(.tasks)
+    }
+
+    func openGrowthTree(_ id: String) {
+        guard preserve() else { return }
+        page = .tasks
+        store.taskNavigation = .init(taskID: id, destination: .tree, showTreeOverview: true)
     }
 
     func shutdown() async -> Bool {
@@ -108,7 +127,7 @@ final class MacAppModel: ObservableObject {
 }
 
 enum MacPage: String, CaseIterable, Identifiable {
-    case today = "今天", tasks = "任务", capture = "随手记", transcription = "转录", finance = "理账", assistant = "助手", recall = "回想", settings = "设置"
+    case today = "今天", tasks = "任务", capture = "随手记", transcription = "转录", finance = "理账", assistant = "助手", exploration = "探索", recall = "回想", more = "更多", settings = "设置"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -118,7 +137,9 @@ enum MacPage: String, CaseIterable, Identifiable {
         case .transcription: "waveform"
         case .finance: "chart.bar.xaxis"
         case .assistant: "sparkles"
+        case .exploration: "safari"
         case .recall: "clock.arrow.circlepath"
+        case .more: "ellipsis.circle"
         case .settings: "slider.horizontal.3"
         }
     }
@@ -129,7 +150,9 @@ enum MacPage: String, CaseIterable, Identifiable {
         case .transcription: "transcription"
         case .finance: "finance"
         case .assistant: "assistant"
+        case .exploration: "exploration"
         case .recall: "recall"
+        case .more: "more"
         case .settings: "settings"
         }
     }

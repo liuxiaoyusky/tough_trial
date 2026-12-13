@@ -5,6 +5,41 @@ import ToughTrialV2Core
 /// Explicit real-provider check against synthetic in-memory tasks; never uses the person's schedule.
 @MainActor
 final class V2ScheduleDeviceTests: XCTestCase {
+    func testRealProviderReminderPreservesTimeAndQueuesOnDevice() async throws {
+        let flag = FileManager.default.temporaryDirectory.appendingPathComponent("task-reminder-live.flag")
+        guard FileManager.default.fileExists(atPath: flag.path) else { throw XCTSkip("Requires explicit one-use real-device reminder check") }
+        try FileManager.default.removeItem(at: flag)
+        let settings = V2AIProviderSettingsStore.load()
+        let client = V2OpenAICompatibleScheduleClient(configuration: try settings.agentConfiguration())
+        let now = Date()
+        let calendar = Calendar.current
+        let engine = V2Engine()
+        let app = V2AppStore(engine: engine, memoryEngine: V2MemoryEngine(), aiProviderSettings: settings, calendar: calendar)
+        let outcome = try await client.generate(.init(userText: "明天下午六点提醒我检查虚构样品。", snapshot: engine.snapshot,
+            referenceDate: now, timeZoneIdentifier: calendar.timeZone.identifier))
+        guard case .proposal(let proposal) = outcome else { XCTFail("Explicit date and time should produce a proposal"); return }
+        let dependencies = app.makeAssistantDependencies()
+        let receipt = try dependencies.applySchedule(proposal, engine.snapshot, UUID().uuidString, now)
+        await app.scheduleReminderTask?.value
+        defer { app.notificationService.cancel(planIDs: Set(engine.snapshot.planItems.map(\.id))) }
+        let item = try XCTUnwrap(engine.snapshot.planItems.first)
+        XCTAssertEqual(engine.snapshot.tasks.count, 1)
+        XCTAssertEqual(engine.snapshot.planItems.count, 1)
+        let start = try XCTUnwrap(item.startAt)
+        XCTAssertEqual(calendar.component(.hour, from: start), 18)
+        XCTAssertEqual(calendar.component(.minute, from: start), 0)
+        XCTAssertTrue(calendar.isDate(start, inSameDayAs: calendar.date(byAdding: .day, value: 1, to: now)!))
+        let status = await app.notificationService.reminderState(for: item)
+        XCTAssertEqual(status, .scheduled)
+        let summary = await dependencies.scheduleReminderSummary(receipt)
+        XCTAssertTrue(summary?.contains("18:00") == true)
+        XCTAssertTrue(summary?.contains("提醒已设置") == true)
+        _ = try dependencies.undoSchedule(receipt.id, Date())
+        await app.scheduleReminderTask?.value
+        XCTAssertTrue(engine.snapshot.planItems.isEmpty)
+        print("REAL_REMINDER_VERIFIED model=\(settings.model) time=18:00 queued=true undone=true")
+    }
+
     func testRealProviderExecutesColloquialReferencedBreakdown() async throws {
         let flag = FileManager.default.temporaryDirectory.appendingPathComponent("tough-context-live-test.flag")
         guard FileManager.default.fileExists(atPath: flag.path) else { throw XCTSkip("Explicit device live context check required") }

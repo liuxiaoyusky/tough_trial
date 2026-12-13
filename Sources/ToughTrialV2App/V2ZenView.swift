@@ -51,7 +51,9 @@ struct V2ZenView: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white.opacity(0.52))
 
-                    Text(Self.formattedDuration(session.currentElapsedSeconds))
+                    V2SessionClock(session: session) { delta in
+                        Text(Self.formattedDuration(session.currentElapsedSeconds + delta))
+                    }
                         .font(.system(size: 74, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)

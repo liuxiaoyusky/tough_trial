@@ -33,7 +33,7 @@ extension V2AppStore {
                     let applied = await V2FinanceNotifications.shared.refresh(engine.snapshot.capture.finance?.plans ?? [], now: date)
                     if !applied { failure = "notification_pending" }
                 case .scheduleSync:
-                    guard !isScheduleSyncing, pendingScheduleConflict == nil,
+                    guard !scheduleSyncBusy, pendingScheduleConflict == nil,
                           let github = engine.snapshot.scheduleDocumentState?.github,
                           github.automaticSyncEnabled != false,
                           github.conflict == nil,

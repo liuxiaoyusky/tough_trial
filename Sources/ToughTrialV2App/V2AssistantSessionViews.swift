@@ -542,6 +542,11 @@ private struct V2AssistantToolResultCard: View {
                 .foregroundStyle(V2Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if result.toolID == V2ClockAlarmTools.createID, result.state != .applied {
+                Link("安装时钟快捷指令（首次需要）", destination: V2ClockAlarmTools.installURL)
+                    .accessibilityIdentifier("assistant.clock.install")
+            }
+
             if result.state == .pendingConfirmation {
                 Button("确认执行") { store.confirmTool(result) }
                     .buttonStyle(.borderedProminent)
@@ -572,6 +577,9 @@ private struct V2AssistantToolResultCard: View {
         case "core.tasks.query": return "任务查询"
         case "core.ledger.createPending": return "账单记录"
         case "core.ledger.proposeCategory": return "账单分类建议"
+        case V2ClockAlarmTools.createID: return "iPhone 时钟闹钟"
+        case V2AlarmTools.manageID: return "Tough Trial 闹钟"
+        case V2AlarmTools.listID: return "本机闹钟"
         case "core.finance.createPlan": return "财务计划"
         case "core.finance.markPaid": return "付款确认"
         case "core.budget.set": return "预算设置"

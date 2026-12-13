@@ -7,7 +7,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "25"
+    CURRENT_PROJECT_VERSION: "33"
+    TOUGH_TRIAL_GITHUB_CLIENT_ID: "Ov23li9aEi4vP99uvtVf"
 packages:
   FocusTimelineCore:
     path: .
@@ -17,7 +18,11 @@ targets:
     platform: macOS
     deploymentTarget: "14.0"
     sources:
+      - path: LICENSE
+        buildPhase: resources
       - path: Sources/ToughTrialMacApp
+        excludes:
+          - ToughTrialMac.entitlements
       - path: Sources/ToughTrialV2App
         excludes:
           - ToughTrialV2App.swift
@@ -36,7 +41,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(TOUGH_TRIAL_MAC_BUNDLE_ID)
         TOUGH_TRIAL_MAC_BUNDLE_ID: com.skyliu.toughtrial.mac
         PRODUCT_NAME: ToughTrialMac
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_ToughTrialGitHubClientID: $(TOUGH_TRIAL_GITHUB_CLIENT_ID)
         INFOPLIST_KEY_CFBundleDisplayName: Tough Trial
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 将你主动录入的语音转成可编辑文字。
@@ -51,6 +58,9 @@ targets:
     sources:
       - path: Tests/ToughTrialMacAppTests
       - path: Tests/ToughTrialV2AppTests/V2TranscriptionTests.swift
+      - path: Tests/ToughTrialV2AppTests/V2TranscriptionAssistantTests.swift
+      - path: Tests/ToughTrialV2AppTests/V2CaptureReadingTests.swift
+      - path: Tests/ToughTrialV2AppTests/V2CaptureSynchronizationTests.swift
     dependencies:
       - target: ToughTrialMac
     settings:
@@ -65,6 +75,7 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: Tests/ToughTrialMacUITests
+      - path: Tests/ToughTrialSyncUITests
     dependencies:
       - target: ToughTrialMac
     settings:
@@ -77,6 +88,8 @@ targets:
     type: application
     platform: iOS
     sources:
+      - path: LICENSE
+        buildPhase: resources
       - path: Sources/ToughTrialV2App
         excludes:
           - Components/README.md
@@ -93,12 +106,14 @@ targets:
     info:
       path: Sources/ToughTrialV2App/Info.plist
       properties:
+        ToughTrialGitHubClientID: $(TOUGH_TRIAL_GITHUB_CLIENT_ID)
         CFBundleDisplayName: Tough Trial
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         NSMicrophoneUsageDescription: 用于把你主动录入的语音转成任务或计划文字。
         NSSpeechRecognitionUsageDescription: 用于把你主动录入的语音转成可编辑文字。
+        NSAlarmKitUsageDescription: 按你的要求设置到点响铃的闹钟，可在助手里查看、修改或取消。
         CFBundleDocumentTypes:
           - CFBundleTypeName: 转录音视频
             CFBundleTypeRole: Viewer
@@ -108,6 +123,10 @@ targets:
               - public.movie
         LSSupportsOpeningDocumentsInPlace: true
         NSSupportsLiveActivities: true
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).transcription.*
+        UIBackgroundModes:
+          - processing
         CFBundleURLTypes:
           - CFBundleURLName: com.skyliu.toughtrial
             CFBundleURLSchemes:
@@ -146,6 +165,7 @@ targets:
     platform: iOS
     sources:
       - path: Tests/ToughTrialUITests
+      - path: Tests/ToughTrialSyncUITests
     dependencies:
       - target: ToughTrial
     settings:

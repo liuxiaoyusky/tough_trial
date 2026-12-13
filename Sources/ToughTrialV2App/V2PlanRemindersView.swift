@@ -159,16 +159,26 @@ struct V2PlanRemindersView: View {
     }
 }
 
-private struct V2PlanReminderEditor: View {
+struct V2PlanReminderEditor: View {
     @ObservedObject var store: V2AppStore
     let item: V2PlanItem
     let onSaved: (V2ScheduleReceipt, Bool) -> Void
+    let planningOnly: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var startAt: Date
     @State private var issue: String?
+    @State private var saving = false
 
-    init(store: V2AppStore, item: V2PlanItem, onSaved: @escaping (V2ScheduleReceipt, Bool) -> Void) {
+    init(store: V2AppStore, item: V2PlanItem, planningOnly: Bool = false,
+         onSaved: @escaping (V2ScheduleReceipt, Bool) -> Void) {
         self.store = store; self.item = item; self.onSaved = onSaved
+        self.planningOnly = planningOnly
+        if planningOnly {
+            let calendar = store.planCalendar(for: item)
+            _startAt = State(initialValue: item.startAt ?? calendar.date(bySettingHour: calendar.component(.hour, from: Date()),
+                minute: calendar.component(.minute, from: Date()), second: 0, of: item.date) ?? item.date)
+            return
+        }
         let candidate = item.startAt ?? store.calendar.date(bySettingHour: store.calendar.component(.hour, from: Date()),
             minute: store.calendar.component(.minute, from: Date()), second: 0, of: item.date) ?? item.date
         _startAt = State(initialValue: candidate > Date() ? candidate : Date().addingTimeInterval(3600))
@@ -177,19 +187,20 @@ private struct V2PlanReminderEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             Text(item.title).font(V2Theme.TypeRole.titleLarge)
-            Text("在这个时间提醒你开始。保存会同时更新任务的计划时间。")
+            Text(planningOnly ? "安排今天什么时候开始，保存后会按时间排列。" : "在这个时间提醒你开始。保存会同时更新任务的计划时间。")
                 .font(.subheadline).foregroundStyle(V2Theme.secondary)
-            DatePicker("提醒时间", selection: $startAt, displayedComponents: [.date, .hourAndMinute])
+            DatePicker(planningOnly ? "计划开始时间" : "提醒时间", selection: $startAt,
+                       displayedComponents: planningOnly ? [.hourAndMinute] : [.date, .hourAndMinute])
                 .labelsHidden()
                 #if os(iOS)
                 .datePickerStyle(.wheel)
                 #endif
                 .frame(maxWidth: .infinity)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
-                .environment(\.timeZone, store.calendar.timeZone)
-                .accessibilityLabel("提醒时间")
+                .environment(\.timeZone, store.planCalendar(for: item).timeZone)
+                .accessibilityLabel(planningOnly ? "计划开始时间" : "提醒时间")
                 .accessibilityIdentifier("today.reminders.time")
-            if startAt <= Date() {
+            if !planningOnly && startAt <= Date() {
                 Text("请选择稍后的时间。")
                     .font(.subheadline).foregroundStyle(V2Theme.ColorRole.destructive)
             }
@@ -197,32 +208,113 @@ private struct V2PlanReminderEditor: View {
                 Text(issue).font(.subheadline).foregroundStyle(V2Theme.ColorRole.destructive)
                     .accessibilityIdentifier("today.reminders.error")
             }
-            Button("保存提醒时间") { save(startAt) }
+            Button(saving ? "正在设置…" : planningOnly ? "保存计划时间" : "保存提醒时间") { Task { await save(startAt) } }
                 .font(.headline).foregroundStyle(V2Theme.ColorRole.onPrimary)
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(V2Theme.blue, in: RoundedRectangle(cornerRadius: 16))
-                .disabled(startAt <= Date())
-                .opacity(startAt <= Date() ? 0.45 : 1)
+                .disabled(saving || (!planningOnly && startAt <= Date()))
+                .opacity(!planningOnly && startAt <= Date() ? 0.45 : 1)
                 .accessibilityIdentifier("today.reminders.save")
             if item.startAt != nil {
-                Button("清除提醒时间") { save(nil) }
+                Button(planningOnly ? "清除计划时间" : "清除提醒时间") { Task { await save(nil) } }
+                    .disabled(saving)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("today.reminders.clear")
             }
             Spacer(minLength: 0)
         }
         .padding(22).background(V2Theme.page).foregroundStyle(V2Theme.ink).tint(V2Theme.blue)
-        .navigationTitle("设置计划提醒").v2InlineNavigationTitle()
+        .navigationTitle(planningOnly ? "计划开始时间" : "设置计划提醒").v2InlineNavigationTitle()
         .navigationBarBackButtonHidden()
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("取消") { dismiss() }.accessibilityIdentifier("today.reminders.cancel")
+                Button("取消") { dismiss() }.disabled(saving).accessibilityIdentifier("today.reminders.cancel")
             }
         }
     }
 
-    private func save(_ date: Date?) {
-        if let receipt = store.setPlanReminder(item, startAt: date) { onSaved(receipt, date != nil) }
-        else { issue = store.errorMessage; store.dismissError() }
+    private func save(_ date: Date?) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        let calendar = store.planCalendar(for: item)
+        let plannedDate = date.map { value in
+            planningOnly ? calendar.date(bySettingHour: calendar.component(.hour, from: value),
+                minute: calendar.component(.minute, from: value), second: 0, of: item.date)! : value
+        }
+        guard let receipt = store.setPlanTime(item, startAt: plannedDate, requiresFutureTime: !planningOnly) else {
+            issue = store.errorMessage; store.dismissError(); return
+        }
+        await store.scheduleReminderTask?.value
+        if date != nil && !planningOnly {
+            // Saving a reminder is explicit authorization to ask the OS for notification permission.
+            do { _ = try await store.enablePlanReminders() }
+            catch { /* Time remains saved; the parent displays the actual system state. */ }
+        }
+        onSaved(receipt, date != nil)
+    }
+}
+
+/// Shared by task details and the reminder list. Status comes from this device's OS queue.
+struct V2PlanReminderStatusView: View {
+    @ObservedObject var store: V2AppStore
+    @ObservedObject private var notifications: V2NotificationService
+    let item: V2PlanItem
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var status: V2NotificationService.ReminderState?
+    @State private var authorization = UNAuthorizationStatus.notDetermined
+    @State private var updating = false
+    @State private var issue: String?
+
+    init(store: V2AppStore, item: V2PlanItem) {
+        self.store = store; self.item = item; self.notifications = store.notificationService
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(status?.rawValue ?? "正在核对提醒…", systemImage: status == .scheduled ? "bell.badge" : "bell")
+                .font(.subheadline).foregroundStyle(V2Theme.secondary)
+                .accessibilityIdentifier("task.reminder.status.\(item.id)")
+            if status == .denied {
+                Button(authorization == .denied ? "打开通知设置" : "开启通知") {
+                    if authorization == .denied {
+                        #if os(iOS)
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                        #else
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { openURL(url) }
+                        #endif
+                    } else { Task { await enable() } }
+                }.frame(minHeight: 44).disabled(updating)
+                    .accessibilityIdentifier("task.reminder.enable.\(item.id)")
+            } else if status == .pending {
+                Button("重试提醒") { Task { await enable() } }
+                    .frame(minHeight: 44).disabled(updating)
+                    .accessibilityIdentifier("task.reminder.retry.\(item.id)")
+            }
+            if let issue { Text(issue).font(.caption).foregroundStyle(V2Theme.secondary) }
+        }
+        .task(id: item) { await refresh() }
+        .task(id: notifications.deliveryRevision) { await refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await refresh() } }
+        }
+    }
+
+    private func refresh() async {
+        await store.scheduleReminderTask?.value
+        let currentAuthorization = await notifications.authorizationStatus()
+        let current = await notifications.reminderState(for: item)
+        guard !Task.isCancelled else { return }
+        authorization = currentAuthorization; status = current
+    }
+
+    private func enable() async {
+        guard !updating else { return }
+        updating = true; issue = nil
+        defer { updating = false }
+        do { _ = try await store.enablePlanReminders() }
+        catch { issue = error.localizedDescription }
+        await refresh()
     }
 }

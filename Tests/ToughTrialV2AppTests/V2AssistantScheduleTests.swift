@@ -20,6 +20,7 @@ final class V2AssistantScheduleTests: XCTestCase {
         store.confirmSchedule(card)
         XCTAssertEqual(fixture.engine.snapshot.tasks.count, 3)
         XCTAssertEqual(fixture.engine.snapshot.planItems.count, 3)
+        XCTAssertFalse(store.selectedSession!.messages.contains { $0.plainText.contains("确认后执行") })
         store.undoSchedule(card)
         XCTAssertTrue(fixture.engine.snapshot.tasks.isEmpty)
         XCTAssertTrue(fixture.engine.snapshot.planItems.isEmpty)
@@ -157,6 +158,26 @@ final class V2AssistantScheduleTests: XCTestCase {
         XCTAssertNotNil(store.receipt(for: card)?.undoneAt)
     }
 
+    func testNativeImmediateReplyAndLegacyPendingTextUseActualReceipt() async throws {
+        let fixture = ScheduleAssistantFixture(); fixture.nativeRouter = true
+        let store = fixture.makeStore()
+        store.send("帮我安排明天下午三点检查虚构样品")
+        await store.waitForCurrentTurn()
+        XCTAssertEqual(fixture.engine.snapshot.tasks.count, 1)
+        XCTAssertEqual(fixture.routeCalls, 1)
+        XCTAssertTrue(store.selectedSession!.messages.last!.plainText.contains("已更新日程"))
+        var old = store.workspace
+        let session = try XCTUnwrap(old.sessions.firstIndex { $0.id == old.selectedSessionID })
+        let message = old.sessions[session].messages.count - 1
+        old.sessions[session].messages[message].parts = old.sessions[session].messages[message].parts.map {
+            if case .text = $0 { return .text("已整理好，确认后执行。") }
+            return $0
+        }
+        let reopened = fixture.makeStore(workspace: old)
+        XCTAssertFalse(reopened.selectedSession!.messages.last!.plainText.contains("确认后执行"))
+        XCTAssertEqual(fixture.engine.snapshot.tasks.count, 1)
+    }
+
     func testStrictModeWaitsAndCanCancelOrConfirm() async throws {
         let fixture = ScheduleAssistantFixture()
         fixture.strict = true
@@ -175,6 +196,7 @@ final class V2AssistantScheduleTests: XCTestCase {
         store.confirmSchedule(pending)
         XCTAssertEqual(fixture.engine.snapshot.tasks.count, 1)
         XCTAssertEqual(fixture.engine.snapshot.scheduleReceipts.count, 1)
+        XCTAssertFalse(store.selectedSession!.messages.contains { $0.plainText.contains("确认后执行") })
     }
 
     func testSessionSwitchWhileModelRunsPreventsLateWriteEvenAfterReturning() async {

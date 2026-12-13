@@ -5,6 +5,101 @@ import ToughTrialV2Core
 
 @MainActor
 final class V2PlanReminderTests: XCTestCase {
+    func testDirectPlanningAllowsPastTimeWithoutRequestingPermissionAndSupportsUndo() async throws {
+        let center = PlanNotificationFixture()
+        center.status = .notDetermined
+        center.onRequest = { XCTFail("Planning alone must not request notifications") }
+        let engine = V2Engine()
+        let plan = try engine.quickInsertTodayTask(title: "安排早饭", at: now, calendar: calendar).planItem
+        let store = V2AppStore(engine: engine, notificationService: V2NotificationService(center: center), calendar: calendar)
+        let start = now.addingTimeInterval(-3600)
+        let receipt = try XCTUnwrap(store.setPlanTime(plan, startAt: start, at: now))
+        await store.scheduleReminderTask?.value
+        XCTAssertEqual(engine.snapshot.planItems.first?.startAt, start)
+        XCTAssertTrue(center.requests.isEmpty)
+        XCTAssertTrue(store.undoTaskChange(receiptID: receipt.id, at: now))
+        XCTAssertNil(engine.snapshot.planItems.first?.startAt)
+        XCTAssertNil(store.setPlanReminder(plan, startAt: start, at: now), "Reminder flow still requires future time")
+    }
+
+    func testDirectDailyPlanningChangesOnlyTodayAndCanClear() throws {
+        let engine = V2Engine()
+        let rule = try engine.createRecurringRule(title: "每天阅读", timeZoneIdentifier: calendar.timeZone.identifier, at: now)
+        let plan = try XCTUnwrap(engine.dailyPlanItem(taskID: rule.taskID, at: now))
+        let store = V2AppStore(engine: engine, calendar: calendar)
+        XCTAssertNotNil(store.setPlanTime(plan, startAt: now.addingTimeInterval(3600), at: now))
+        let updated = try XCTUnwrap(engine.snapshot.planItems.first { $0.id == plan.id })
+        XCTAssertNotNil(updated.startAt)
+        XCTAssertEqual(updated.dailyOccurrence, plan.dailyOccurrence)
+        XCTAssertNil(store.setPlanTime(plan, startAt: now, at: now), "Stale editor must not overwrite a newer time")
+        XCTAssertNotNil(store.setPlanTime(updated, startAt: nil, at: now))
+        _ = try engine.ensureDailyPlanItems(at: now.addingTimeInterval(86400))
+        XCTAssertNil(engine.dailyPlanItem(taskID: rule.taskID, at: now.addingTimeInterval(86400))?.startAt)
+        XCTAssertEqual(engine.snapshot.recurringRules, [rule])
+    }
+
+    func testStatusRequiresMatchingActualOSRequestAndReflectsPermission() async throws {
+        let center = PlanNotificationFixture()
+        let service = V2NotificationService(center: center)
+        let now = Date()
+        let start = calendar.dateInterval(of: .minute, for: now)!.start.addingTimeInterval(7200)
+        var item = V2PlanItem(id: "verified", date: calendar.startOfDay(for: start), startAt: start, title: "提醒测试")
+        var state = await service.reminderState(for: item, now: now)
+        XCTAssertEqual(state, .pending, "Saved time alone is not system success")
+        try await service.rebuildOwned(planItems: [item], now: now, calendar: calendar)
+        state = await service.reminderState(for: item, now: now)
+        XCTAssertEqual(state, .scheduled)
+        center.status = .denied
+        state = await service.reminderState(for: item, now: now)
+        XCTAssertEqual(state, .denied, "Revoked permission wins over a pending request")
+        center.status = .provisional
+        state = await service.reminderState(for: item, now: now)
+        XCTAssertEqual(state, .quiet)
+        center.status = .authorized
+        item.startAt = start.addingTimeInterval(60)
+        state = await service.reminderState(for: item, now: now)
+        XCTAssertEqual(state, .pending, "Old trigger must not confirm a changed time")
+        center.failAdd = true
+        do { try await service.rebuildOwned(planItems: [item], now: now, calendar: calendar); XCTFail("Expected OS error") }
+        catch {}
+        state = await service.reminderState(for: item, now: now)
+        XCTAssertEqual(state, .pending)
+        item.startAt = nil
+        state = await service.reminderState(for: item, now: now)
+        XCTAssertEqual(state, .unset)
+        item.startAt = now.addingTimeInterval(-1)
+        state = await service.reminderState(for: item, now: now)
+        XCTAssertEqual(state, .past)
+    }
+
+    func testExplicitAssistantTimeQueuesAndUndoCancelsVerifiedRequest() async throws {
+        let center = PlanNotificationFixture(); center.status = .notDetermined
+        let service = V2NotificationService(center: center)
+        let engine = V2Engine()
+        let store = V2AppStore(engine: engine, notificationService: service, calendar: calendar)
+        let now = Date()
+        let start = calendar.dateInterval(of: .minute, for: now)!.start.addingTimeInterval(7200)
+        let date = DateFormatter(); date.timeZone = calendar.timeZone; date.dateFormat = "yyyy-MM-dd"
+        let proposal = V2ScheduleProposal(summary: "设置提醒", operations: [
+            .init(kind: .createTask, localID: "new", title: "合成提醒任务"),
+            .init(kind: .scheduleTask, targetID: "new", day: date.string(from: start),
+                startMinute: calendar.component(.hour, from: start) * 60 + calendar.component(.minute, from: start))
+        ])
+        center.onRequest = { center.status = .authorized }
+        let dependencies = store.makeAssistantDependencies()
+        let receipt = try dependencies.applySchedule(proposal, engine.snapshot, UUID().uuidString, now)
+        await store.scheduleReminderTask?.value
+        let item = try XCTUnwrap(engine.snapshot.planItems.first)
+        let state = await service.reminderState(for: item)
+        XCTAssertEqual(state, .scheduled)
+        let summary = await dependencies.scheduleReminderSummary(receipt)
+        XCTAssertTrue(summary?.contains("提醒已设置") == true)
+        _ = try dependencies.undoSchedule(receipt.id, now)
+        await store.scheduleReminderTask?.value
+        XCTAssertTrue(center.requests.isEmpty)
+        XCTAssertTrue(engine.snapshot.tasks.isEmpty)
+    }
+
     private var calendar: Calendar {
         var result = Calendar(identifier: .gregorian)
         result.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -201,10 +296,14 @@ final class V2PlanReminderTests: XCTestCase {
 private final class PlanNotificationFixture: V2PlanNotificationCenter {
     var status = UNAuthorizationStatus.authorized
     var requests: [String: UNNotificationRequest] = [:]
+    var failAdd = false
     var onRequest: (() -> Void)?
     func requestAuthorization() async throws -> Bool { onRequest?(); return status != .denied }
     func authorizationStatus() async -> UNAuthorizationStatus { status }
     func pendingRequests() async -> [UNNotificationRequest] { Array(requests.values) }
-    func add(_ request: UNNotificationRequest) async throws { requests[request.identifier] = request }
+    func add(_ request: UNNotificationRequest) async throws {
+        if failAdd { throw NSError(domain: "notification-test", code: 1) }
+        requests[request.identifier] = request
+    }
     func remove(identifiers: [String]) { for id in identifiers { requests[id] = nil } }
 }

@@ -1,10 +1,102 @@
 import XCTest
+import Combine
 import AppKit
 import ToughTrialV2Core
 @testable import ToughTrialMac
 
 @MainActor
 final class MacAppModelTests: XCTestCase {
+    func testClockDoesNotRepublishAnUnchangedWorkspace() async throws {
+        let store = V2AppStore(engine: V2Engine())
+        var updates = 0
+        let subscription = store.$state.dropFirst().sink { _ in updates += 1 }
+        let clock = Task { await store.runClock() }
+        defer { clock.cancel(); subscription.cancel() }
+        try await Task.sleep(for: .milliseconds(1250))
+        XCTAssertEqual(updates, 0)
+    }
+
+    func testStartPublishesOnceAndClockOnlyRefreshesAtMidnightOrCommit() throws {
+        let engine = V2Engine()
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3600)
+        let task = try engine.quickInsertTodayTask(title: "计时", at: now).task
+        let store = V2AppStore(engine: engine)
+        var updates = 0
+        let subscription = store.$state.dropFirst().sink { _ in updates += 1 }
+        defer { subscription.cancel() }
+        store.startTodayItem(try XCTUnwrap(store.todayTimelineItems.first), at: now)
+        store.refreshCommittedChanges()
+        let session = try XCTUnwrap(store.todayRunningSessions.first)
+        XCTAssertEqual(store.state.selectedTaskID, task.id)
+        for offset in 1...60 { store.updateClock(at: now.addingTimeInterval(Double(offset))) }
+        XCTAssertEqual(updates, 1)
+        XCTAssertEqual(session.elapsedSinceSample(at: now.addingTimeInterval(60)), 60)
+        let nextDay = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: now))
+        store.updateClock(at: nextDay)
+        XCTAssertEqual(updates, 2)
+        XCTAssertEqual(store.todayRunningSessions.first?.totalElapsedSeconds, 3600)
+        try engine.pauseExecutionSession(sessionID: session.id, at: nextDay.addingTimeInterval(1))
+        store.updateClock(at: nextDay.addingTimeInterval(2))
+        XCTAssertEqual(updates, 3)
+        let paused = try XCTUnwrap(store.state.activeSessions.first)
+        XCTAssertEqual(paused.elapsedSinceSample(at: nextDay.addingTimeInterval(99)), 0)
+        store.startZen(planItemID: session.planItemID, taskID: task.id, title: task.title, at: nextDay.addingTimeInterval(100))
+        XCTAssertEqual(store.zenSession?.status, .running)
+    }
+
+    func testClockGeneratesDailyPlanAtRuleMidnight() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let now = utc.startOfDay(for: Date()).addingTimeInterval(15 * 3600)
+        let engine = V2Engine()
+        let store = V2AppStore(engine: engine, calendar: utc)
+        _ = try engine.createRecurringRule(title: "每天", note: "", timeZoneIdentifier: "Asia/Hong_Kong", at: now)
+        store.updateClock(at: now)
+        XCTAssertEqual(engine.snapshot.planItems.count, 1)
+        store.updateClock(at: now.addingTimeInterval(3600))
+        store.updateClock(at: now.addingTimeInterval(3601))
+        XCTAssertEqual(engine.snapshot.planItems.count, 2)
+        XCTAssertEqual(store.state.timelineItems.count, 1)
+        XCTAssertEqual(store.state.timelineItems.first?.id, engine.snapshot.planItems.last?.id)
+    }
+
+    func testLargeWorkspaceProjectionAndIdleTicks() {
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(43200)
+        for n in [100, 300, 600, 1000] {
+            var snapshot = V2AppSnapshot()
+            for i in 0..<n {
+                let date = now.addingTimeInterval(Double(i-n)-4000000)
+                snapshot.tasks.append(.init(id: "task-\(i)", parentID: i % 5 == 0 ? nil : "task-\(i-i%5)",
+                    title: "Task \(i)", createdAt: date, updatedAt: date))
+            }
+            for i in 0..<(3*n) {
+                let t = now.addingTimeInterval(-86400-Double(i)*1200)
+                snapshot.executionSegments.append(.init(id: "s-\(i)", taskID: snapshot.tasks[i%n].id,
+                    titleSnapshot: "sample", startAt: t, endAt: t.addingTimeInterval(300), endReason: .stopped, source: .normal))
+            }
+            for i in 0..<(n == 100 ? 12 : 20) {
+                snapshot.planItems.append(.init(id: "p-\(i)", date: now, taskID: snapshot.tasks[i].id, title: "example"))
+            }
+            let store = V2AppStore(engine: V2Engine(snapshot: snapshot))
+            let times = (1...9).map { _ -> Double in
+                let start = ProcessInfo.processInfo.systemUptime
+                store.refreshProjection(at: now)
+                return (ProcessInfo.processInfo.systemUptime - start) * 1000
+            }
+            let flat = store.state.flattenTasks()
+            XCTAssertEqual(flat.map(\.id), snapshot.tasks.map(\.id))
+            XCTAssertTrue(flat.allSatisfy { $0.spentMinutes == 15 })
+            var updates = 0
+            let subscription = store.$state.dropFirst().sink { _ in updates += 1 }
+            let begin = ProcessInfo.processInfo.systemUptime
+            for i in 1...1000 { store.updateClock(at: now.addingTimeInterval(Double(i))) }
+            let elapsed = ProcessInfo.processInfo.systemUptime - begin
+            subscription.cancel()
+            XCTAssertEqual(updates, 0)
+            print("Projection tasks=\(n) medianMS=\(times.sorted()[4]) idle1000MS=\(elapsed * 1000) updates=\(updates)")
+        }
+    }
+
     private func directory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("mac-app-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

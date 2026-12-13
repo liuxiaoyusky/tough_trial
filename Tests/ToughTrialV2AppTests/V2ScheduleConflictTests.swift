@@ -10,6 +10,17 @@ private struct FixtureConflictClient: V2ScheduleConflictClient {
     }
 }
 
+private actor CountingConflictClient: V2ScheduleConflictClient {
+    private var invocationCount = 0
+
+    func resolve(_ conflict: V2ScheduleSyncConflict) async throws -> V2ScheduleConflictOutcome {
+        invocationCount += 1
+        return .resolution(conflict.conflicts.map { .init(id: $0.id, choice: .local) })
+    }
+
+    func calls() -> Int { invocationCount }
+}
+
 @MainActor
 final class V2ScheduleConflictTests: XCTestCase {
     private func fixture() throws -> V2AppStore {
@@ -67,6 +78,72 @@ final class V2ScheduleConflictTests: XCTestCase {
         XCTAssertNotNil(store.engine.snapshot.scheduleDocumentState?.github?.conflict)
         XCTAssertTrue(store.engine.snapshot.scheduleDocumentState?.versions.isEmpty == true)
     }
+
+    func testLinkedGrowthTreeConflictRequiresManualChoiceAndNeverCallsAI() async throws {
+        let store = try explorationFixture()
+        let conflict = try XCTUnwrap(store.engine.snapshot.scheduleDocumentState?.github?.conflict)
+        let client = CountingConflictClient()
+
+        XCTAssertTrue(conflict.requiresManualReview)
+        XCTAssertTrue(conflict.conflicts.contains { $0.objectType == .task && $0.objectID == "exploration-root" })
+        XCTAssertTrue(conflict.conflicts.contains { $0.objectType == .task && $0.objectID == "exploration-seed-1" })
+        XCTAssertTrue(conflict.conflicts.contains { $0.objectType == .task && $0.objectID == "exploration-leaf" })
+        let before = store.engine.snapshot
+        let applied = await store.resolveScheduleConflict(using: client, requiresConfirmation: false)
+        let calls = await client.calls()
+
+        XCTAssertFalse(applied)
+        XCTAssertEqual(calls, 0)
+        XCTAssertEqual(store.engine.snapshot, before)
+        XCTAssertNil(store.pendingScheduleConflict)
+        XCTAssertTrue(store.scheduleSyncMessage?.contains("不会发送给 AI") == true)
+    }
+
+    func testUnlinkedOrdinaryScheduleConflictStillUsesAI() async throws {
+        let store = try fixture()
+        let conflict = try XCTUnwrap(store.engine.snapshot.scheduleDocumentState?.github?.conflict)
+        XCTAssertFalse(conflict.requiresManualReview)
+        let applied = await store.resolveScheduleConflict(using: FixtureConflictClient(), requiresConfirmation: false)
+        XCTAssertTrue(applied)
+    }
+
+    private func explorationFixture() throws -> V2AppStore {
+        let date = Date(timeIntervalSince1970: 1_788_825_600)
+        let rootID = "exploration-root"
+        let seedIDs = (1...6).map { "exploration-seed-\($0)" }
+        let root = V2Task(id: rootID, title: "学会钢琴", kind: .goal, createdAt: date, updatedAt: date,
+            growth: .init(initialTaskIDs: seedIDs, colorKey: rootID))
+        let seeds = seedIDs.enumerated().map { index, id in
+            V2Task(id: id, parentID: rootID, title: "练习 \(index + 1)", createdAt: date, updatedAt: date,
+                growth: .init(order: index, colorKey: rootID))
+        }
+        let leaf = V2Task(id: "exploration-leaf", parentID: seedIDs[0], title: "练习前四小节",
+            createdAt: date, updatedAt: date, growth: .init(colorKey: rootID))
+        let question = V2ExplorationQuestion(id: "exploration-question", title: "我如何学会钢琴？",
+            note: "原始问题", updatedAt: date, treeRootID: rootID)
+        let tasks = [root] + seeds + [leaf]
+        let base = V2ScheduleDocument(version: 6, id: "exploration-document", timeZoneIdentifier: "UTC",
+            taskContexts: [], tasks: tasks, planItems: [], executionSegments: [],
+            explorationQuestions: [question])
+        var local = base
+        local.tasks[local.tasks.firstIndex { $0.id == rootID }!].title = "本机修改的树根"
+        local.tasks[local.tasks.firstIndex { $0.id == seedIDs[0] }!].title = "本机修改的种子"
+        local.tasks[local.tasks.firstIndex { $0.id == "exploration-leaf" }!].title = "本机修改的深层任务"
+        var remote = base
+        remote.tasks[remote.tasks.firstIndex { $0.id == rootID }!].title = "远端修改的树根"
+        remote.tasks[remote.tasks.firstIndex { $0.id == seedIDs[0] }!].title = "远端修改的种子"
+        remote.tasks[remote.tasks.firstIndex { $0.id == "exploration-leaf" }!].title = "远端修改的深层任务"
+        let result = try V2ScheduleMerge.merge(base: base, local: local, remote: remote)
+        let conflict = V2ScheduleSyncConflict(base: base, local: local, remote: remote,
+            remoteSHA: String(repeating: "b", count: 40), conflicts: result.conflicts)
+        var state = V2ScheduleDocumentState(document: local)
+        state.github = .init(location: .init(owner: "fixture", repository: "exploration",
+            branch: "main", path: "schedule.md"))
+        state.github?.baseline = base
+        state.github?.conflict = conflict
+        return V2AppStore(engine: V2Engine(snapshot: .init(tasks: local.tasks, scheduleDocumentState: state)))
+    }
+
     func testAutomaticSyncWaitsForConsentAndBacksOffFailures() {
         let now = Date(timeIntervalSince1970: 1_788_825_600)
         let document = V2ScheduleDocument(id: "auto", timeZoneIdentifier: "UTC", taskContexts: [], tasks: [], planItems: [], executionSegments: [])

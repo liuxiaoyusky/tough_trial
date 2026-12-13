@@ -2,146 +2,341 @@ import XCTest
 
 @MainActor
 final class V2TaskEditorUITests: XCTestCase {
-    override func setUp() { super.setUp(); continueAfterFailure = false }
-
-    func testTaskListGroupsStartPauseCompleteRestoreAndUndo() {
+    func testActivityTagCreateCancelAndAssign() {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.terminate(); app.launch()
-        for id in ["tasks", "assistant", "today", "capture", "morePlugins", "tasks"] {
-            let tab = app.buttons["root.tab.\(id)"]
-            XCTAssertTrue(tab.waitForExistence(timeout: 5))
-            XCTAssertGreaterThanOrEqual(tab.frame.height, 44)
-            tab.tap()
-            XCTAssertTrue(tab.isSelected)
+        app.launch()
+        XCTAssertTrue(app.buttons["root.tab.tasks"].waitForExistence(timeout: 5))
+        app.buttons["root.tab.tasks"].tap()
+        app.buttons["activityTag.manage"].tap()
+        XCTAssertFalse(app.buttons["activityTag.reclassifyAll"].isEnabled)
+        func reveal(_ button: XCUIElement) {
+            for _ in 0..<8 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable, app.debugDescription)
         }
+        reveal(app.buttons["activityTag.new"])
+        app.buttons["activityTag.new"].tap()
+        XCTAssertFalse(app.buttons["activityTag.save"].isEnabled)
+        app.buttons["取消"].tap()
+        app.buttons["activityTag.new"].tap()
+        let name = app.textFields["activityTag.name"]
+        name.tap(); name.typeText("Fitness")
+        XCTAssertFalse(app.buttons["activityTag.save"].isEnabled)
+        let group = app.textFields["activityTag.group"]
+        group.tap(); group.typeText("Personal")
+        app.buttons["activityTag.save"].tap()
+        XCTAssertTrue(app.staticTexts["Fitness"].waitForExistence(timeout: 3))
+        app.buttons["完成"].tap()
+        app.buttons["tasks.capture.open"].tap()
+        let input = app.textViews["tasks.capture.document"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap(); input.typeText("Workout")
+        app.buttons["tasks.capture.submit"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == 'Workout'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()
+        let picker = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'activityTag.picker.'")).firstMatch
+        reveal(picker); picker.tap()
+        app.buttons["Personal"].tap()
+        let fitness = app.buttons["Fitness"]
+        XCTAssertTrue(fitness.isHittable, app.debugDescription)
+        fitness.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertEqual(picker.label, "Fitness")
+        picker.tap(); app.buttons["待分类"].tap()
+        XCTAssertTrue(picker.label.contains("待分类"))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "iPhone 活动标签"; shot.lifetime = .keepAlways; add(shot)
+        app.terminate()
+    }
+
+    override func setUp() { super.setUp(); continueAfterFailure = false }
+
+    func testCurrentListQuickActionsAndLatestCompletionUndo() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch(); app.buttons["root.tab.tasks"].tap()
+        for title in ["Goal", "First", "Second"] {
+            app.buttons["tasks.capture.open"].tap()
+            let field = app.textViews["tasks.capture.document"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText(title)
+            app.buttons["tasks.capture.submit"].tap()
+            XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 5))
+        }
+        func row(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == %@", title)).firstMatch
+        }
+        let firstID = app.buttons["完成：First"].identifier.replacingOccurrences(of: "tasks.complete.", with: "")
+        let today = app.buttons["tasks.quick.today." + firstID]
+        today.tap(); XCTAssertFalse(today.isEnabled); XCTAssertEqual(today.label, "已在今日")
+        app.buttons["tasks.quick.undo." + firstID].tap(); XCTAssertTrue(today.isEnabled)
+        today.tap()
+        app.buttons["tasks.quick.tree." + firstID].tap()
+        app.buttons["task.actions.cancel"].tap()
+        XCTAssertEqual(app.buttons["tasks.quick.tree." + firstID].label, "加入成长树")
+        app.buttons["tasks.quick.tree." + firstID].tap()
+        app.buttons["tree.destination.new"].tap()
+        let newRoot = app.textFields["tree.destination.title"]
+        XCTAssertTrue(newRoot.waitForExistence(timeout: 5)); newRoot.tap(); newRoot.typeText("New goal")
+        app.buttons["tree.destination.create"].tap()
+        XCTAssertEqual(app.buttons["tasks.quick.tree." + firstID].label, "调整树位置")
+        app.buttons["tasks.quick.showTree." + firstID].tap()
+        XCTAssertTrue(app.buttons["growth.detail.close"].waitForExistence(timeout: 5))
+        app.buttons["growth.detail.close"].tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "growth.roots").firstMatch.waitForExistence(timeout: 5))
+        app.buttons["tasks.lens.list"].tap()
+        app.buttons["完成：First"].tap()
+        XCTAssertTrue(row("First").waitForNonExistence(timeout: 2), app.debugDescription)
+        app.buttons["完成：Second"].tap()
+        XCTAssertFalse(row("Second").exists)
+        XCTAssertTrue(app.staticTexts["已完成：Second"].exists)
+        app.buttons["tasks.completion.undo"].tap()
+        XCTAssertTrue(row("Second").exists); XCTAssertTrue(row("First").waitForNonExistence(timeout: 2), app.debugDescription)
+        let filter = app.segmentedControls["tasks.list.filter"]
+        filter.buttons["已完成"].tap()
+        XCTAssertTrue(row("First").exists); XCTAssertFalse(row("Second").exists)
+        app.buttons["恢复未完成：First"].tap()
+        XCTAssertTrue(app.staticTexts["暂无已完成的任务"].exists)
+        filter.buttons["当前"].tap()
+        app.buttons["完成：Second"].tap()
+        let undo = app.buttons["tasks.completion.undo"]
+        XCTAssertTrue(undo.exists)
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 7))
+        XCTAssertFalse(row("Second").exists)
+        filter.buttons["已完成"].tap(); XCTAssertTrue(row("Second").exists)
+        // Returning from a completed task detail preserves its Completed destination.
+        row("Second").tap(); app.buttons["task.actions.locate"].tap(); app.collectionViews.buttons["列表"].tap()
+        XCTAssertTrue(row("Second").waitForExistence(timeout: 5))
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "iphone-current-completed"; shot.lifetime = .keepAlways; add(shot)
+        filter.buttons["当前"].tap()
+        let current = XCTAttachment(screenshot: app.screenshot()); current.name = "iphone-task-shortcuts"; current.lifetime = .keepAlways; add(current)
+        app.terminate()
+    }
+
+    func testTaskRelationshipsSelectExistingAndCreateChild() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch(); app.buttons["root.tab.tasks"].tap()
+        func tap(_ id: String) {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.waitForExistence(timeout: 5), app.debugDescription)
+            for _ in 0..<5 where !button.isHittable { app.swipeUp() }
+            button.tap()
+        }
+        for title in ["Compose root", "Compose child"] {
+            tap("tasks.capture.open")
+            let input = app.textViews["tasks.capture.document"]
+            XCTAssertTrue(input.waitForExistence(timeout: 5)); input.tap(); input.typeText(title)
+            tap("tasks.capture.submit")
+        }
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == 'Compose root'")).firstMatch.tap()
+        tap("task.actions.children")
+        XCTAssertFalse(app.buttons["task.actions.attach"].isEnabled)
+        tap("task.actions.createRelated")
+        XCTAssertFalse(app.buttons["task.actions.new.submit"].isEnabled)
+        tap("task.actions.new.cancel")
+        tap("task.actions.children")
+        let candidate = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'task.actions.candidate.' AND label CONTAINS 'Compose child'")).firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 5)); candidate.tap(); candidate.tap()
+        XCTAssertFalse(app.buttons["task.actions.attach"].isEnabled)
+        candidate.tap(); tap("task.actions.attach")
+        tap("task.actions.children")
+        XCTAssertFalse(candidate.isEnabled)
+        tap("task.actions.cancel")
+        tap("task.actions.undo")
+        tap("task.actions.children"); XCTAssertTrue(candidate.isEnabled)
+        tap("task.actions.createRelated")
+        let input = app.textViews["task.actions.new.document"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5)); input.tap(); input.typeText("New child")
+        tap("task.actions.new.submit")
+        tap("task.actions.locate"); app.buttons["树中位置"].tap()
+        XCTAssertTrue(app.staticTexts["growth.detail.title"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["growth.detail.title"].label, "Compose root")
+        tap("growth.detail.close")
+        let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = "task-actions-iphone-tree"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    func testTaskActionsConnectTodayTreeTimeAndHistory() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch(); app.buttons["root.tab.tasks"].tap()
+        func tap(_ id: String) {
+            let button = app.buttons[id]
+            if !button.exists { XCTAssertTrue(button.waitForExistence(timeout: 5), app.debugDescription) }
+            let footer = app.buttons["tasks.detail.complete"]
+            if ["task.actions.undo", "task.actions.locate"].contains(id), footer.exists, button.frame.maxY >= footer.frame.minY - 12 {
+                app.swipeUp()
+            }
+            for _ in 0..<5 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable, app.debugDescription); button.tap()
+        }
+        func locate(_ label: String) { tap("task.actions.locate"); app.buttons[label].tap() }
+        for title in ["Action parent", "Action child"] {
+            tap("tasks.capture.open")
+            let input = app.textViews["tasks.capture.document"]
+            XCTAssertTrue(input.waitForExistence(timeout: 5)); input.tap(); input.typeText(title)
+            tap("tasks.capture.submit")
+        }
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == 'Action child'")).firstMatch.tap()
+        tap("task.actions.schedule"); tap("task.actions.cancel")
+        tap("task.actions.today")
+        XCTAssertFalse(app.buttons["task.actions.today"].isEnabled)
+        tap("task.actions.undo")
+        XCTAssertTrue(app.buttons["task.actions.today"].isEnabled)
+        tap("task.actions.today")
+        let reschedule = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'task.actions.reschedule.'")).firstMatch
+        XCTAssertTrue(reschedule.waitForExistence(timeout: 5)); reschedule.tap()
+        tap("task.actions.dateTomorrow"); tap("task.actions.saveDate")
+        XCTAssertTrue(app.buttons["task.actions.today"].isEnabled)
+        tap("task.actions.undo")
+        XCTAssertTrue(app.staticTexts["task.actions.feedback"].wait(for: \.label, toEqual: "已撤销", timeout: 3), app.debugDescription)
+        XCTAssertFalse(app.buttons["task.actions.today"].isEnabled)
+        tap("task.actions.parent")
+        tap("tree.destination.new")
+        let newRoot = app.textFields["tree.destination.title"]
+        XCTAssertTrue(newRoot.waitForExistence(timeout: 5)); newRoot.tap(); newRoot.typeText("Action tree")
+        tap("tree.destination.create")
+        locate("树中位置")
+        XCTAssertTrue(app.staticTexts["growth.detail.title"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["growth.detail.title"].label, "Action child")
+        tap("growth.detail.close")
+        app.buttons["tasks.lens.list"].tap(); app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == 'Action child'")).firstMatch.tap()
+        tap("task.actions.showToday")
+        XCTAssertTrue(app.buttons["today.start.Action child"].waitForExistence(timeout: 5))
+        tap("today.start.Action child")
+        XCTAssertTrue(app.buttons["today.focus.pause"].waitForExistence(timeout: 5))
+        app.buttons["root.tab.tasks"].tap(); app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == 'Action child'")).firstMatch.tap()
+        tap("tasks.detail.complete")
+        XCTAssertEqual(app.buttons["tasks.detail.complete"].label, "恢复为未完成")
+        tap("tasks.completion.undo")
+        XCTAssertEqual(app.buttons["tasks.detail.complete"].label, "标记完成")
+        tap("tasks.detail.close"); app.buttons["root.tab.today"].tap()
+        XCTAssertFalse(app.buttons["today.focus.pause"].exists)
+        app.buttons["root.tab.tasks"].tap(); app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == 'Action child'")).firstMatch.tap()
+        tap("tasks.detail.complete")
+        XCTAssertEqual(app.buttons["tasks.detail.complete"].label, "恢复为未完成")
+        XCTAssertTrue(app.buttons["tasks.completion.undo"].waitForNonExistence(timeout: 7))
+        locate("鱼骨记录")
+        let history = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.fishbone.details.'")).firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 5)); history.tap()
+        XCTAssertEqual(app.buttons["tasks.detail.title"].label, "Action child")
+        locate("时间安排")
+        tap("tasks.time.details")
+        XCTAssertEqual(app.buttons["tasks.detail.title"].label, "Action child")
+        tap("tasks.detail.close")
+        let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = "task-actions-iphone"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    func testChronologySortFilterEditCompletionAndUndo() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
         app.buttons["root.tab.tasks"].tap()
         XCTAssertTrue(app.staticTexts["还没有任务"].waitForExistence(timeout: 5))
         app.buttons["tasks.capture.open"].tap()
         XCTAssertFalse(app.buttons["tasks.capture.submit"].isEnabled)
         app.buttons["tasks.capture.cancel"].tap()
         XCTAssertTrue(app.staticTexts["还没有任务"].exists)
-        let emptyScreenshot = XCTAttachment(screenshot: app.screenshot())
-        emptyScreenshot.name = "tasks-foundation-empty-native"
-        emptyScreenshot.lifetime = .keepAlways; add(emptyScreenshot)
-
-        app.buttons["root.tab.today"].tap()
-        let names = ["推进 Tough Trial v2：整理用户反馈、校对页面设计并核对下次发布重点", "整理资料", "阅读一页", "核对清单"]
-        for title in names {
-            app.buttons["today.quickAdd"].tap()
-            let input = app.textViews["today.quickAdd.document"]
-            XCTAssertTrue(input.waitForExistence(timeout: 5))
+        for title in ["Older task", "Newer task"] {
+            app.buttons["tasks.capture.open"].tap()
+            let input = app.textViews["tasks.capture.document"]
+            XCTAssertTrue(input.waitForExistence(timeout: 5), app.debugDescription)
             input.tap(); input.typeText(title)
-            app.buttons["today.quickAdd.submit"].tap()
+            app.buttons["tasks.capture.submit"].tap()
+            XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 5))
         }
-        for title in names.prefix(2) {
-            let item = app.buttons["today.plan.\(title)"]
-            revealToday(item, in: app); item.tap()
-            let start = app.buttons["today.start.\(title)"]
-            XCTAssertTrue(start.waitForExistence(timeout: 5), app.debugDescription)
-            revealToday(start, in: app); start.tap()
-        }
-        revealToday(app.buttons["today.focus.pause"], in: app)
-        app.buttons["today.focus.pause"].tap()
-        app.buttons["root.tab.tasks"].tap()
-        let progress = app.staticTexts["tasks.list.group.inProgress"]
-        let pending = app.staticTexts["tasks.list.group.notStarted"]
-        let done = app.staticTexts["tasks.list.group.completed"]
-        XCTAssertEqual(progress.label, "进行中 · 2")
-        XCTAssertEqual(pending.label, "未开始 · 2")
-        XCTAssertEqual(done.label, "已完成 · 0")
-        XCTAssertEqual(app.buttons[names[0]].value as? String, "进行中")
-        XCTAssertEqual(app.buttons[names[1]].value as? String, "待继续")
-        XCTAssertLessThan(app.buttons[names[1]].frame.maxY, pending.frame.minY)
-        XCTAssertEqual(app.buttons[names[0]].frame.minX, app.buttons[names[2]].frame.minX, accuracy: 1)
-
-        app.buttons["完成：\(names[2])"].tap()
-        XCTAssertEqual(done.label, "已完成 · 1", app.debugDescription)
-        revealList(app.buttons["恢复未完成：\(names[2])"], in: app)
-        XCTAssertTrue(app.buttons["恢复未完成：\(names[2])"].exists, app.debugDescription)
-        XCTAssertEqual(pending.label, "未开始 · 1")
-        XCTAssertEqual(app.buttons[names[2]].value as? String, "已完成")
-        XCTAssertGreaterThan(app.buttons[names[2]].frame.minY, done.frame.maxY)
-        XCTAssertGreaterThanOrEqual(app.buttons["恢复未完成：\(names[2])"].frame.height, 44)
-        XCTAssertGreaterThanOrEqual(app.buttons[names[0]].frame.height, 44)
-        XCTAssertGreaterThanOrEqual(app.buttons["完成：\(names[0])"].frame.height, 44)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "tasks-foundation-three-groups-native"
-        screenshot.lifetime = .keepAlways; add(screenshot)
-
-        app.buttons["tasks.action.undo"].tap()
-        revealList(app.buttons[names[2]], in: app)
-        XCTAssertEqual(app.buttons[names[2]].value as? String, "未开始")
-        XCTAssertEqual(done.label, "已完成 · 0")
-        app.buttons["完成：\(names[2])"].tap()
-        revealList(app.buttons[names[2]], in: app)
-        app.buttons[names[2]].tap()
-        XCTAssertTrue(app.buttons["tasks.detail.title"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["tasks.detail.status"].label, "已完成")
+        let today = app.staticTexts["tasks.list.group.today"]
+        XCTAssertEqual(today.label, "今天 · 2")
+        XCTAssertFalse(app.staticTexts["tasks.list.group.yesterday"].exists)
+        XCTAssertLessThan(app.buttons["Newer task"].frame.minY, app.buttons["Older task"].frame.minY)
+        app.buttons["Older task"].tap()
+        XCTAssertTrue(app.otherElements["tasks.detail.timestamps"].exists || app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '添加：' ")).firstMatch.exists)
         app.buttons["tasks.detail.title"].tap()
-        XCTAssertTrue(app.textViews["tasks.editor.document"].waitForExistence(timeout: 5))
-        app.buttons["tasks.editor.cancel"].tap()
+        let editor = app.textViews["tasks.editor.document"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap(); editor.typeText(" edited")
+        app.buttons["tasks.editor.submit"].tap()
         app.buttons["tasks.detail.close"].tap()
-        revealList(app.buttons["恢复未完成：\(names[2])"], in: app)
-        app.buttons["恢复未完成：\(names[2])"].tap()
-        XCTAssertEqual(done.label, "已完成 · 0")
-        XCTAssertEqual(pending.label, "未开始 · 2")
-        app.buttons["tasks.action.undo"].tap()
-        XCTAssertEqual(done.label, "已完成 · 1")
-        revealList(app.buttons["完成：\(names[1])"], in: app)
-        app.buttons["完成：\(names[1])"].tap()
-        XCTAssertEqual(progress.label, "进行中 · 1")
-        app.buttons["tasks.action.undo"].tap()
-        XCTAssertEqual(progress.label, "进行中 · 2")
-        XCTAssertEqual(app.buttons[names[1]].value as? String, "待继续")
+        let edited = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Older task' AND label CONTAINS 'edited' AND NOT label CONTAINS '完成' ")).firstMatch
+        XCTAssertTrue(edited.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertLessThan(app.buttons["Newer task"].frame.minY, edited.frame.minY)
+        app.buttons["tasks.list.sort"].tap()
+        app.buttons["最近更新"].tap()
+        XCTAssertLessThan(edited.frame.minY, app.buttons["Newer task"].frame.minY)
+        app.buttons["tasks.list.sort"].tap()
+        app.buttons["最近添加"].tap()
+        XCTAssertLessThan(app.buttons["Newer task"].frame.minY, edited.frame.minY)
+        app.segmentedControls["tasks.list.filter"].buttons["进行中"].tap()
+        XCTAssertTrue(app.staticTexts["暂无进行中的任务"].exists)
+        app.segmentedControls["tasks.list.filter"].buttons["未开始"].tap()
+        XCTAssertEqual(today.label, "今天 · 2")
+        app.buttons["完成：Newer task"].tap()
+        XCTAssertEqual(today.label, "今天 · 1")
+        app.segmentedControls["tasks.list.filter"].buttons["已完成"].tap()
+        XCTAssertTrue(app.buttons["恢复未完成：Newer task"].exists)
+        XCTAssertEqual(today.label, "今天 · 1")
+        app.buttons["tasks.completion.undo"].tap()
+        XCTAssertTrue(app.staticTexts["暂无已完成的任务"].exists)
+        app.segmentedControls["tasks.list.filter"].buttons["当前"].tap()
+        XCTAssertEqual(today.label, "今天 · 2")
+        app.buttons["完成：Newer task"].tap()
+        XCTAssertFalse(app.buttons["Newer task"].exists)
+        app.segmentedControls["tasks.list.filter"].buttons["已完成"].tap()
+        app.buttons["恢复未完成：Newer task"].tap()
+        app.segmentedControls["tasks.list.filter"].buttons["当前"].tap()
+        XCTAssertEqual(app.buttons["Newer task"].value as? String, "未开始")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "iphone-task-chronology"; shot.lifetime = .keepAlways; add(shot)
         app.terminate()
-    }
-
-    private func revealList(_ element: XCUIElement, in app: XCUIApplication) {
-        if element.exists && element.isHittable { return }
-        let scroll = app.scrollViews["tasks.list"]
-        for _ in 0..<5 {
-            scroll.swipeDown()
-            if element.exists && element.isHittable { return }
-        }
-        for _ in 0..<12 {
-            scroll.swipeUp()
-            if element.exists && element.isHittable { return }
-        }
-        XCTAssertTrue(element.isHittable, app.debugDescription)
-    }
-
-    private func revealToday(_ element: XCUIElement, in app: XCUIApplication) {
-        let scroll = app.scrollViews["today.scroll"]
-        let top = app.frame.minY + 60
-        let bottom = app.buttons["root.tab.today"].frame.minY - 64
-        for _ in 0..<12 {
-            if element.exists && element.isHittable && element.frame.minY >= top && element.frame.maxY <= bottom { return }
-            if element.exists && element.frame.minY < top { scroll.swipeDown() }
-            else { scroll.swipeUp() }
-        }
-        XCTAssertTrue(element.isHittable, app.debugDescription)
     }
 
     func testTaskDetailsCanEditCancelSaveAndComplete() {
         let app = XCUIApplication()
-        app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         app.buttons["root.tab.tasks"].tap()
-        reveal(app.buttons["建立稳定创作系统"], in: app)
-        let rootX = app.buttons["建立稳定创作系统"].frame.minX
-        reveal(app.buttons["定位"], in: app)
-        XCTAssertTrue(app.buttons["定位"].exists, "Child tasks must be directly available in the flat list")
-        XCTAssertEqual(rootX, app.buttons["定位"].frame.minX, accuracy: 1)
-        app.buttons["定位"].tap()
+        XCTAssertTrue(app.staticTexts["还没有任务"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["tasks.capture.open"].tap()
+        let rootDocument = app.textViews["tasks.capture.document"]
+        XCTAssertTrue(rootDocument.waitForExistence(timeout: 5), app.debugDescription)
+        rootDocument.tap()
+        rootDocument.typeText("建立稳定创作系统")
+        app.buttons["tasks.capture.submit"].tap()
+        let root = app.buttons["建立稳定创作系统"]
+        XCTAssertTrue(root.waitForExistence(timeout: 5))
+        let rootRowID = root.identifier
+        root.tap()
+        app.buttons["task.actions.children"].tap()
+        app.buttons["task.actions.createRelated"].tap()
+        let childDocument = app.textViews["task.actions.new.document"]
+        XCTAssertTrue(childDocument.waitForExistence(timeout: 5))
+        childDocument.tap()
+        childDocument.typeText("定位")
+        app.buttons["task.actions.new.submit"].tap()
+        app.buttons["tasks.detail.close"].tap()
+        let rootRow = app.buttons[rootRowID]
+        let childRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == %@", "定位")).firstMatch
+        XCTAssertTrue(rootRow.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(childRow.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(rootRow.frame.minX, childRow.frame.minX, accuracy: 1)
+        childRow.tap()
         let edit = app.buttons["tasks.detail.title"]
         XCTAssertTrue(edit.waitForExistence(timeout: 3), "Task details must offer direct editing")
         edit.tap()
         let document = app.textViews["tasks.editor.document"]
         XCTAssertTrue(document.waitForExistence(timeout: 3))
+        let save = app.buttons["tasks.editor.submit"]
+        let back = app.buttons["tasks.editor.cancel"]
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(back.label, "返回")
         document.tap()
         document.typeText("取消改动")
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertEqual(back.label, "取消")
         app.buttons["tasks.editor.cancel"].tap()
         app.buttons["继续编辑"].tap()
         XCTAssertTrue((document.value as? String)?.contains("取消改动") == true)
@@ -161,9 +356,23 @@ final class V2TaskEditorUITests: XCTestCase {
         XCTAssertTrue(app.buttons["tasks.detail.title"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.buttons["tasks.detail.title"].label, "新标题")
         XCTAssertEqual(app.buttons["tasks.detail.note"].label, "保留编辑备注")
+        app.buttons["tasks.detail.note"].tap()
+        XCTAssertTrue(document.waitForExistence(timeout: 3))
+        document.typeText("X")
+        XCTAssertTrue(save.isEnabled)
+        document.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertEqual(document.value as? String, "新标题\n保留编辑备注")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(back.label, "返回")
+        back.tap()
+        let undo = app.buttons["tasks.detail.undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        undo.tap()
+        XCTAssertEqual(edit.label, "定位")
+        XCTAssertTrue(app.buttons["tasks.detail.emptyBody"].exists)
         app.buttons["tasks.detail.complete"].tap()
         XCTAssertTrue(app.buttons["恢复为未完成"].waitForExistence(timeout: 3))
-        app.buttons["tasks.detail.undo"].tap()
+        app.buttons["tasks.completion.undo"].tap()
         XCTAssertTrue(app.buttons["标记完成"].waitForExistence(timeout: 3))
         app.buttons["tasks.detail.complete"].tap()
         app.buttons["tasks.detail.complete"].tap()
@@ -191,10 +400,9 @@ final class V2TaskEditorUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["tasks.detail.path"].exists)
         app.buttons["tasks.detail.close"].tap()
         app.buttons["完成：" + name].tap()
-        XCTAssertTrue(app.buttons["恢复未完成：" + name].waitForExistence(timeout: 3))
-        app.buttons["tasks.action.undo"].tap()
+        XCTAssertTrue(app.buttons["完成：" + name].waitForNonExistence(timeout: 3))
+        app.buttons["tasks.completion.undo"].tap()
         XCTAssertTrue(app.buttons["完成：" + name].waitForExistence(timeout: 3))
-        app.buttons["关闭操作提示"].tap()
         app.terminate(); app.launch()
         XCTAssertTrue(app.buttons["root.tab.tasks"].waitForExistence(timeout: 5))
         app.buttons["root.tab.tasks"].tap()
@@ -290,7 +498,7 @@ final class V2TaskEditorUITests: XCTestCase {
         add(screenshot)
         app.buttons["tasks.detail.complete"].tap()
         XCTAssertTrue(app.buttons["恢复为未完成"].waitForExistence(timeout: 3))
-        app.buttons["tasks.detail.undo"].tap()
+        app.buttons["tasks.completion.undo"].tap()
         app.buttons["tasks.detail.close"].tap()
     }
 

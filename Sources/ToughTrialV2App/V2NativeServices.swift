@@ -54,7 +54,34 @@ private struct V2SystemPlanNotificationCenter: V2PlanNotificationCenter {
 }
 
 @MainActor
-final class V2NotificationService {
+final class V2NotificationService: ObservableObject {
+    @Published private(set) var deliveryRevision = 0
+
+    enum ReminderState: String {
+        case unset = "未设提醒时间"
+        case past = "时间已过"
+        case denied = "通知未开启 · 尚未设置提醒"
+        case pending = "尚未排入系统提醒"
+        case scheduled = "提醒已设置"
+        case quiet = "已设置静默通知"
+    }
+
+    /// Read the OS queue rather than treating a saved plan as a delivered side effect.
+    func reminderState(for item: V2PlanItem, now: Date = Date()) async -> ReminderState {
+        guard let start = item.startAt else { return .unset }
+        guard start > now else { return .past }
+        let status = await center.authorizationStatus()
+        guard status == .authorized || status == .provisional else { return .denied }
+        let pending = await center.pendingRequests()
+        guard item.status == .planned,
+              let request = pending.first(where: { $0.identifier == "v2-plan-\(item.id)" }),
+              let trigger = request.trigger as? UNCalendarNotificationTrigger,
+              !trigger.repeats,
+              let scheduled = trigger.nextTriggerDate(),
+              abs(scheduled.timeIntervalSince(start)) < 1 else { return .pending }
+        return status == .provisional ? .quiet : .scheduled
+    }
+
     private let center: any V2PlanNotificationCenter
 
     init(center: (any V2PlanNotificationCenter)? = nil) {
@@ -97,11 +124,13 @@ final class V2NotificationService {
     }
 
     func replaceIfAuthorized(planItems: [V2PlanItem], affectedIDs: Set<String>, now: Date, calendar: Calendar) async throws {
+        defer { deliveryRevision += 1 }
         center.remove(identifiers: affectedIDs.map { "v2-plan-\($0)" })
         _ = try await scheduleIfAuthorized(planItems: planItems, now: now, calendar: calendar)
     }
 
     func cancel(planIDs: Set<String>) {
+        defer { deliveryRevision += 1 }
         center.remove(identifiers: planIDs.map { "v2-plan-\($0)" })
     }
 
@@ -115,6 +144,7 @@ final class V2NotificationService {
 
     @discardableResult
     func rebuildOwned(planItems: [V2PlanItem], now: Date, calendar: Calendar) async throws -> Int {
+        defer { deliveryRevision += 1 }
         let ticket = try V2PluginStore.shared.ticket(["tasks"])
         let pending = await center.pendingRequests()
         try V2PluginStore.shared.validate(ticket)
@@ -135,6 +165,7 @@ final class V2NotificationService {
         calendar: Calendar,
         ticket: V2ModuleTicket
     ) async throws -> Int {
+        defer { deliveryRevision += 1 }
         let eligible = planItems
             .filter {
                 $0.status == .planned
@@ -156,10 +187,11 @@ final class V2NotificationService {
             content.sound = .default
             content.userInfo = ["planItemID": item.id]
 
-            let components = calendar.dateComponents(
+            var components = calendar.dateComponents(
                 [.year, .month, .day, .hour, .minute],
                 from: startAt
             )
+            components.timeZone = calendar.timeZone
             let request = UNNotificationRequest(
                 identifier: identifier,
                 content: content,

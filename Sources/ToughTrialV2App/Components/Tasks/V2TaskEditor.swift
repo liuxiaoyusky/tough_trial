@@ -80,13 +80,19 @@ struct V2TaskEditor<AdditionalFields: View>: View {
     private var fields: (title: String, note: String) {
         document == initialDocument ? (initialTitle, initialNote) : V2TaskDocumentContent.split(document)
     }
-    private var isDirty: Bool { document != initialDocument || additionalDirty }
+    private var unchangedEdit: Bool {
+        guard case .edit = mode, !additionalDirty else { return false }
+        let draft = fields
+        return draft.title == initialTitle && draft.note == initialNote
+    }
+    private var isDirty: Bool { !unchangedEdit && (document != initialDocument || additionalDirty) }
     private var isEmpty: Bool { V2TaskDocumentContent.split(document).title.isEmpty }
+    private var canSave: Bool { !isEmpty && !isDictating && !unchangedEdit }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Button("取消") {
+                Button(unchangedEdit && !isDictating ? "返回" : "取消") {
                     if isDirty || isDictating { confirmDiscard = true } else { onCancel() }
                 }
                 .frame(minWidth: 44, minHeight: 44)
@@ -102,10 +108,11 @@ struct V2TaskEditor<AdditionalFields: View>: View {
                 }
                     .font(V2Theme.TypeRole.labelLarge)
                     .padding(.horizontal, 18).frame(minHeight: 44)
-                    .foregroundStyle(isEmpty || isDictating ? V2Theme.tertiary : V2Theme.ColorRole.onPrimary)
-                    .background(isEmpty || isDictating ? V2Theme.ColorRole.surfaceMuted : V2Theme.blue,
+                    .foregroundStyle(canSave ? V2Theme.ColorRole.onPrimary : V2Theme.tertiary)
+                    .background(canSave ? V2Theme.blue : V2Theme.ColorRole.surfaceMuted,
                                 in: RoundedRectangle(cornerRadius: 12))
-                    .disabled(isEmpty || isDictating)
+                    .disabled(!canSave)
+                    .accessibilityHint(unchangedEdit ? "修改任务内容或分类后可以保存" : "")
                     .accessibilityIdentifier(mode.saveIdentifier)
             }
             .font(V2Theme.TypeRole.labelLarge).buttonStyle(.plain)
@@ -127,7 +134,12 @@ struct V2TaskEditor<AdditionalFields: View>: View {
                     .accessibilityIdentifier("tasks.editor.error")
             }
             V2TaskFields(text: $document, selection: $selection, isFocused: $isFocused,
-                         isEnabled: !isDictating, identifierPrefix: mode.identifier)
+                         isEnabled: !isDictating, identifierPrefix: mode.identifier, onSubmit: {
+                             guard canSave else { return }
+                             V2Platform.endEditing()
+                             isFocused = false
+                             issue = onSave(fields.title, fields.note)
+                         })
                 .padding(.horizontal, 24)
             additionalFields.disabled(isDictating)
                 .padding(.horizontal, 24).padding(.bottom, 8)

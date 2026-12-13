@@ -6,6 +6,22 @@ import UIKit
 import AppKit
 #endif
 
+/// Only the visible duration labels need a one-second refresh.
+struct V2SessionClock<Content: View>: View {
+    let session: V2ActiveSession
+    @ViewBuilder let content: (Int) -> Content
+
+    var body: some View {
+        if session.status == .running {
+            TimelineView(.periodic(from: session.sampledAt ?? .now, by: 1)) { tick in
+                content(session.elapsedSinceSample(at: tick.date))
+            }
+        } else {
+            content(0)
+        }
+    }
+}
+
 struct V2TodayView: View {
     @ObservedObject var store: V2AppStore
     @State private var isQuickAddPresented = false
@@ -17,6 +33,10 @@ struct V2TodayView: View {
 
     var body: some View {
         NavigationStack {
+            VStack(spacing: 0) {
+                HStack { Spacer(); V2SyncStatusButton(store: store) }
+                    .padding(.horizontal, 16)
+                    .background(V2Theme.page)
             ZStack(alignment: .bottomTrailing) {
                 V2TodayBackground()
 
@@ -27,13 +47,29 @@ struct V2TodayView: View {
                         collapseFocus()
                     }
 
+                ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         V2TodayHeader { isPlanRemindersPresented = true }
+                        if let issue = store.dailyRulesError {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(issue).font(.footnote).foregroundStyle(V2Theme.ColorRole.destructive)
+                                Button("重试生成今日任务") { store.refreshDailyPlans(force: true) }
+                                    .accessibilityIdentifier("today.recurring.retry")
+                            }.padding(14).background(V2Theme.panel, in: RoundedRectangle(cornerRadius: 14))
+                        }
+                        if let navigation = store.taskNavigation, navigation.destination == .today {
+                            Button("返回任务", systemImage: "arrow.left") {
+                                store.taskNavigation = .init(taskID: navigation.taskID, destination: .list)
+                            }.accessibilityIdentifier("today.returnTask")
+                        }
 
+                        if store.engine.openExecutionSegments().count > 1 {
+                            V2RunningConflictCard(store: store)
+                        } else {
                         V2TodayFocusCanvas(
                             sessions: Array(store.todayRunningSessions.prefix(1)),
-                            lifetimeSeconds: store.todayRunningSessions.first.map { store.lifetimeSeconds(for: $0) } ?? 0,
+                            lifetimeSeconds: store.todayRunningSessions.first.map { store.lifetimeSeconds(for: $0, at: $0.sampledAt ?? Date()) } ?? 0,
                             isExpanded: isFocusExpanded,
                             onFocus: focusSession,
                             onExpand: expandFocus,
@@ -49,6 +85,7 @@ struct V2TodayView: View {
                                 )
                             }
                         )
+                        }
                         V2TodayExecutionBoard(store: store, onFocus: focusSession)
                             .environment(\.scheduleHighlightedIDs, store.highlightedScheduleIDs)
                     }
@@ -57,6 +94,16 @@ struct V2TodayView: View {
                     .padding(.bottom, 150)
                 }
                 .accessibilityIdentifier("today.scroll")
+                .onAppear {
+                    if store.taskNavigation?.destination == .today,
+                       let id = store.state.selectedTimelineItemID { proxy.scrollTo(id) }
+                }
+                .onChange(of: store.taskNavigation) { _, navigation in
+                    if navigation?.destination == .today, let id = store.state.selectedTimelineItemID {
+                        withAnimation { proxy.scrollTo(id) }
+                    }
+                }
+                }
 
                 Button { isQuickAddPresented = true } label: {
                     Image(systemName: "plus")
@@ -71,6 +118,7 @@ struct V2TodayView: View {
                 .shadow(color: V2Theme.ColorRole.primary.opacity(0.24), radius: 18, y: 10)
                 .padding(.trailing, 24)
                 .padding(.bottom, 78)
+            }
             }
             #if os(iOS)
             .navigationBarHidden(true)
@@ -117,6 +165,7 @@ struct V2TodayView: View {
             } message: {
                 Text(store.errorMessage ?? "请稍后再试。")
             }
+            .overlay(alignment: .bottomTrailing) { V2TaskCompletionToast(store: store).padding(.horizontal, 20).padding(.bottom, 150) }
 
         }
     }
@@ -217,6 +266,7 @@ private struct V2TodayHeader: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("今天")
+                    .accessibilityIdentifier("today.heading")
                     .font(V2Theme.TypeRole.displayLarge)
                     .foregroundStyle(V2Theme.ColorRole.textPrimary)
                     .lineLimit(1)
@@ -351,29 +401,31 @@ private struct V2TodayPrimaryFocus: View {
 
             }
 
-            HStack(alignment: .bottom, spacing: 14) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(session.title)
-                        .font(V2Theme.TypeRole.headlineMedium)
-                        .foregroundStyle(V2Theme.ColorRole.textPrimary)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.80)
-                        .fixedSize(horizontal: false, vertical: true)
+            V2SessionClock(session: session) { delta in
+                HStack(alignment: .bottom, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(session.title)
+                            .font(V2Theme.TypeRole.headlineMedium)
+                            .foregroundStyle(V2Theme.ColorRole.textPrimary)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.80)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    Text(V2TodayFormat.duration(session.currentElapsedSeconds))
-                        .font(V2Theme.TypeRole.timerLarge)
-                        .foregroundStyle(V2Theme.ColorRole.textPrimary)
-                }
+                        Text(V2TodayFormat.duration(session.currentElapsedSeconds + delta))
+                            .font(V2Theme.TypeRole.timerLarge)
+                            .foregroundStyle(V2Theme.ColorRole.textPrimary)
+                    }
 
-                Spacer(minLength: 8)
+                    Spacer(minLength: 8)
 
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text("累计 \(V2TodayFormat.duration(lifetimeSeconds))")
-                        .font(V2Theme.TypeRole.labelSmall)
-                        .foregroundStyle(V2Theme.ColorRole.textTertiary)
-                    Text("今日 \(V2TodayFormat.duration(session.totalElapsedSeconds))")
-                        .font(V2Theme.TypeRole.timerSmall)
-                        .foregroundStyle(V2Theme.ColorRole.textSecondary)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("累计 \(V2TodayFormat.duration(lifetimeSeconds + delta))")
+                            .font(V2Theme.TypeRole.labelSmall)
+                            .foregroundStyle(V2Theme.ColorRole.textTertiary)
+                        Text("今日 \(V2TodayFormat.duration(session.totalElapsedSeconds + delta))")
+                            .font(V2Theme.TypeRole.timerSmall)
+                            .foregroundStyle(V2Theme.ColorRole.textSecondary)
+                    }
                 }
             }
 
@@ -687,9 +739,11 @@ private struct V2TodaySessionPill: View {
                     .foregroundStyle(V2Theme.ColorRole.textPrimary.opacity(0.86))
                     .lineLimit(1)
 
-                Text(V2TodayFormat.duration(session.totalElapsedSeconds))
-                    .font(V2Theme.TypeRole.timerSmall)
-                    .foregroundStyle(V2Theme.ColorRole.textSecondary)
+                V2SessionClock(session: session) { delta in
+                    Text(V2TodayFormat.duration(session.totalElapsedSeconds + delta))
+                        .font(V2Theme.TypeRole.timerSmall)
+                        .foregroundStyle(V2Theme.ColorRole.textSecondary)
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 44)

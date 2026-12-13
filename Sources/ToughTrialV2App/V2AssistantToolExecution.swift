@@ -177,6 +177,12 @@ extension V2AssistantStore {
                     guard case let .tool(existing) = workspace.sessions[sessionIndex].messages[messageIndex].parts[partIndex],
                           existing.operationID == result.operationID else { continue }
                     workspace.sessions[sessionIndex].messages[messageIndex].parts[partIndex] = .tool(result)
+                    for textIndex in workspace.sessions[sessionIndex].messages[messageIndex].parts.indices {
+                        if case .text(let text) = workspace.sessions[sessionIndex].messages[messageIndex].parts[textIndex],
+                           text == "已整理好，确认后执行。" || text == existing.summary {
+                            workspace.sessions[sessionIndex].messages[messageIndex].parts[textIndex] = .text(result.summary)
+                        }
+                    }
                     workspace.sessions[sessionIndex].messages[messageIndex].updatedAt = now()
                 }
             }

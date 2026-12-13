@@ -15,7 +15,7 @@ struct V2RootView: View {
     @ObservedObject private var financeNotifications = V2FinanceNotifications.shared
     @State private var financeDestination: V2FinancePlan?
     @State private var quickCaptureRequest: V2QuickCaptureRequest?
-    @State private var selectedTab = V2NavigationID.assistant
+    @State private var selectedTab = V2NavigationID.today
     @State private var standaloneModule: V2NavigationID?
     @State private var incomingTranscriptionURL: URL?
     @State private var showHiddenAssistant = false
@@ -42,7 +42,18 @@ struct V2RootView: View {
     var body: some View {
         ZStack {
             if store.zenSession == nil {
-                rootContent
+                ZStack {
+                    V2TasksView(store: store, isWorkspaceVisible: selectedTab == .tasks)
+                        .opacity(selectedTab == .tasks ? 1 : 0).allowsHitTesting(selectedTab == .tasks)
+                        .accessibilityHidden(selectedTab != .tasks)
+                    if selectedTab != .tasks { rootContent }
+                }
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if selectedTab != .transcription && selectedTab != .today {
+                            HStack { Spacer(); V2SyncStatusButton(store: store) }
+                                .padding(.horizontal, 16).background(V2Theme.page)
+                        }
+                    }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         V2BottomNavigationBar(
                             navigation: navigation,
@@ -77,6 +88,19 @@ struct V2RootView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { financeDestination = nil } } }
             }
         }
+        .onChange(of: store.taskNavigation) { _, navigation in
+            guard let navigation else { return }
+            if navigation.destination == .today {
+                store.state.selectedTaskID = navigation.taskID
+                store.state.selectedTimelineItemID = (store.todayTimelineItems.first { navigation.planID != nil && $0.planItemID == navigation.planID }
+                    ?? store.todayTimelineItems.first { $0.taskID == navigation.taskID })?.id
+                if self.navigation.orderedTabs.contains(.today) { selectedTab = .today } else { showHiddenToday = true }
+            } else {
+                if self.navigation.orderedTabs.contains(.tasks) { selectedTab = .tasks }
+                else if standaloneModule != nil { standaloneModule = .tasks }
+                else { showHiddenTasks = true }
+            }
+        }
         .onChange(of: financeNotifications.selectedPlanID) { _, id in
             guard let id else { return }
             if plugins.enabled("finance") { financeDestination = store.engine.snapshot.capture.finance?.plans.first { $0.id == id } }
@@ -88,7 +112,8 @@ struct V2RootView: View {
             if !navigation.orderedTabs.contains(selectedTab) { selectedTab = preferredNavigationTab }
             store.moduleSceneActive = scenePhase == .active
             store.reconcileStoppedModules()
-            if scenePhase == .active { store.startForegroundScheduleSync() }
+            store.refreshDailyPlans()
+            if scenePhase == .active { store.startForegroundScheduleSync(); store.reconcilePlanReminders() }
             #if DEBUG
             if ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TESTING"] == "1",
                let value = ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TEST_QUICK_URL"],
@@ -122,7 +147,9 @@ struct V2RootView: View {
         .onChange(of: scenePhase) { _, phase in
             store.moduleSceneActive = phase == .active
             if phase == .active {
+                store.refreshDailyPlans()
                 store.startForegroundScheduleSync()
+                store.reconcilePlanReminders()
                 Task { await financeNotifications.refresh(store.engine.snapshot.capture.finance?.plans ?? []) }
             }
             else { store.stopForegroundScheduleSync() }
@@ -130,6 +157,7 @@ struct V2RootView: View {
         .v2Sheet(isPresented: $showHiddenAssistant) { assistantHome }
         .onChange(of: store.isPlanPresented) { _, presented in
             guard presented else { return }
+            guard plugins.enabled("assistant") else { store.closePlanAgent(); return }
             if let task = store.planningSourceTask {
                 _ = assistantStore.openContextSession(for: V2AgentSourceTask(id: task.id, title: task.title, note: task.subtitle))
             }
@@ -153,6 +181,7 @@ struct V2RootView: View {
             await store.runClock()
         }
         .onOpenURL { url in
+            if store.clockAlarmService.handle(url) { return }
             if let action = V2QuickCaptureAction(url: url) {
                 guard action != .ledger || plugins.enabled("ledger"), action != .task || plugins.enabled("tasks"), action != .note || plugins.enabled("capture") else { showPlugins = true; return }
                 store.closePlanAgent(); store.closeZen()
@@ -180,13 +209,14 @@ struct V2RootView: View {
 
     private var availableNavigationIDs: Set<V2NavigationID> {
         Set(V2NavigationID.allCases.filter { item in
+            guard V2ReleaseScope.allows(navigationID: item) else { return false }
             guard let moduleID = item.requiredModuleID else { return true }
             return plugins.enabled(moduleID)
         })
     }
 
     private var preferredNavigationTab: V2NavigationID {
-        navigation.orderedTabs.first(where: { $0 != .morePlugins }) ?? .morePlugins
+        navigation.orderedTabs.contains(.today) ? .today : (navigation.orderedTabs.first(where: { $0 != .morePlugins }) ?? .morePlugins)
     }
 
     @ViewBuilder
@@ -205,7 +235,9 @@ struct V2RootView: View {
         case .ownProfile:
             V2OwnProfileView()
         case .transcription:
-            V2TranscriptionView(incomingURL: $incomingTranscriptionURL)
+            V2TranscriptionView(incomingURL: $incomingTranscriptionURL, appStore: store)
+        case .exploration:
+            V2ExplorationView(store: store, openTree: openExplorationTree)
         case .morePlugins:
             V2MorePluginsView(
                 appStore: store,
@@ -225,12 +257,21 @@ struct V2RootView: View {
         case .capture: V2CaptureView(appStore: store, client: Self.captureTestClient, quickRequest: $quickCaptureRequest)
         case .recall: V2RecallView(store: store, drawingStore: recallDrawingStore)
         case .ownProfile: V2OwnProfileView()
-        case .transcription: V2TranscriptionView(incomingURL: $incomingTranscriptionURL)
+        case .transcription: V2TranscriptionView(incomingURL: $incomingTranscriptionURL, appStore: store)
+        case .exploration: V2ExplorationView(store: store, openTree: openExplorationTree)
         case .morePlugins: EmptyView()
         }
     }
 
+    private func openExplorationTree(_ id: String) {
+        guard plugins.enabled("tasks") else { showPlugins = true; return }
+        store.closePlanAgent()
+        if navigation.orderedTabs.contains(.tasks) { standaloneModule = nil }
+        store.taskNavigation = .init(taskID: id, destination: .tree, showTreeOverview: true)
+    }
+
     private func openModuleFromMore(_ item: V2NavigationID) {
+        guard availableNavigationIDs.contains(item) else { return }
         if navigation.orderedTabs.contains(item) { selectedTab = item }
         else { standaloneModule = item }
     }
@@ -286,6 +327,26 @@ struct V2RootView: View {
 
     private static func makeUITestStore() -> V2AppStore {
 #if DEBUG
+        if V2RecurringRulesUITestFixture.isEnabled { return V2RecurringRulesUITestFixture.makeStore() }
+        if ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TEST_TIME_CORRECTION"] == "1" {
+            let engine = V2Engine()
+            let now = Date()
+            let task = try! engine.createTask(title: "跨夜跑步", at: now.addingTimeInterval(-43200))
+            let segment = try! engine.startExecution(taskID: task.id, title: task.title, source: .normal, at: now.addingTimeInterval(-43200))
+            _ = try! engine.pauseExecution(segmentID: segment.id, at: now.addingTimeInterval(-60))
+            return V2AppStore(engine: engine, memoryEngine: V2MemoryEngine())
+        }
+        if V2GitHubFlowUITestFixture.mode != nil {
+            let store = V2AppStore(engine: V2Engine(), memoryEngine: V2MemoryEngine())
+            try? V2GitHubFlowUITestFixture.prepare(store)
+            return store
+        }
+        if V2SyncStatusUITestFixture.mode != nil || V2CaptureSyncUITestFixture.mode != nil {
+            let store = V2AppStore(engine: V2Engine(), memoryEngine: V2MemoryEngine())
+            try? V2SyncStatusUITestFixture.prepare(store)
+            try? V2CaptureSyncUITestFixture.prepare(store)
+            return store
+        }
         if ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TEST_SIX_LEVELS"] == "1" {
             let engine = V2Engine()
             let titles = ["建立稳定创作系统", "定位与内容策略", "知识分享系列", "写作方法专题", "文章结构训练", "整理三个真实案例并写出各自的开头与结尾"]

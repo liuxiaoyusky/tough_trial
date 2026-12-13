@@ -8,11 +8,20 @@ struct V2TimeLensView: View {
     let scheduledTasks: [V2ScheduledTask]
     let activeTaskIDs: Set<String>
     let onOpenTask: (String) -> Void
+    var requestedPlanID: String? = nil
+    var onOpenRecurringRules: (() -> Void)? = nil
 
     @State private var selectedScheduleID: String?
 
     var body: some View {
         VStack(spacing: 0) {
+            if let onOpenRecurringRules {
+                HStack {
+                    Spacer()
+                    Button("每日规则", systemImage: "repeat") { onOpenRecurringRules() }
+                        .frame(minHeight: 44).accessibilityIdentifier("tasks.time.recurringRules")
+                }.padding(.horizontal, 18)
+            }
             scalePicker
                 .padding(.horizontal, 18)
 
@@ -39,6 +48,8 @@ struct V2TimeLensView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .onAppear { if let requestedPlanID { selectedScheduleID = requestedPlanID } }
+        .onChange(of: requestedPlanID) { _, id in selectedScheduleID = id }
         .onChange(of: scale) {
             selectedScheduleID = nil
         }

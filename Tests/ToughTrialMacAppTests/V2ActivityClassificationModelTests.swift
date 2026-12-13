@@ -1,0 +1,110 @@
+import XCTest
+@testable import ToughTrialMac
+import ToughTrialV2Core
+
+@MainActor
+final class V2ActivityClassificationModelTests: XCTestCase {
+    private func model(_ engine: V2Engine, client: any V2ActivityTagClient, file: URL) -> V2ActivityClassificationModel {
+        V2ActivityClassificationModel(engine: engine, fileURL: file, client: { client }, onChange: {})
+    }
+    private func waitForFinish(_ model: V2ActivityClassificationModel) async throws {
+        for _ in 0..<300 {
+            if !model.isRunning { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Classification queue did not finish")
+    }
+    func testExistingUnclassifiedTasksResumeAfterConfigurationRecovers() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let engine = V2Engine(snapshot: .empty)
+        let walking = try engine.createTask(title: "轻松走动一分钟")
+        let manual = try engine.createTask(title: "手动任务")
+        _ = try engine.setTaskActivityTag(taskID: manual.id, tagID: engine.snapshot.activityTags[0].id)
+        var connected = false
+        let model = V2ActivityClassificationModel(engine: engine, fileURL: dir.appendingPathComponent("q.json"), client: {
+            guard connected else { throw V2AIProviderSettingsError.invalidValue("请连接 AI") }
+            return ActivityTagFake(tagID: V2ActivityTag.health.id)
+        }, onChange: {})
+        XCTAssertEqual(model.automaticPendingCount, 1)
+        model.resumeAutomatic(); try await waitForFinish(model)
+        XCTAssertNil(engine.snapshot.tasks.first { $0.id == walking.id }?.activityTag)
+        XCTAssertNotNil(model.message)
+        connected = true
+        model.resumeAutomatic(); try await waitForFinish(model)
+        XCTAssertEqual(model.automaticPendingCount, 0)
+        XCTAssertEqual(engine.snapshot.tasks.first { $0.id == walking.id }?.activityTag?.tagID, V2ActivityTag.health.id)
+        XCTAssertEqual(engine.snapshot.tasks.first { $0.id == manual.id }?.activityTag?.source, .manual)
+        let new = try engine.createTask(title: "跑步")
+        model.observeNewTasks(); try await waitForFinish(model)
+        XCTAssertEqual(engine.snapshot.tasks.first { $0.id == new.id }?.activityTag?.tagID, V2ActivityTag.health.id)
+    }
+    func testQueuedTaskManuallyClearedIsNotOverwritten() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let engine = V2Engine(snapshot: .empty)
+        let task = try engine.createTask(title: "走动")
+        let model = model(engine, client: ActivityTagFake(tagID: V2ActivityTag.health.id), file: dir.appendingPathComponent("q.json"))
+        _ = try engine.setTaskActivityTag(taskID: task.id, tagID: nil)
+        model.resumeAutomatic(); try await waitForFinish(model)
+        XCTAssertNil(engine.snapshot.tasks.first?.activityTag)
+        XCTAssertEqual(model.automaticPendingCount, 0)
+    }
+    func testHealthWithConfiguredServiceWhenRequested() async throws {
+        guard ProcessInfo.processInfo.environment["TOUGH_TRIAL_LIVE_ACTIVITY_TAG_TEST"] == "1" else { throw XCTSkip("Opt-in live service test") }
+        let settings = V2AIProviderSettingsStore.load()
+        guard settings.isEnabled else { throw XCTSkip("No configured AI service") }
+        let client = V2OpenAICompatibleActivityTagClient(configuration: try settings.agentConfiguration())
+        let task = V2Task(id: "synthetic-walking", title: "轻松走动一分钟", createdAt: Date(), updatedAt: Date())
+        let outcome = try await client.classify(.init(task: task, ancestorTitles: ["健康生活"], tags: V2ActivityTag.initial))
+        XCTAssertEqual(outcome, .tagged(tagID: V2ActivityTag.health.id))
+    }
+    func testBatchIncludesArchivedPersistsAndUndoProtectsManualChange() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("queue.json")
+        let engine = V2Engine(snapshot: .empty)
+        let a = try engine.createTask(title: "A"), b = try engine.createTask(title: "B")
+        try engine.archiveTask(id: b.id)
+        let tag = engine.snapshot.activityTags[0], manual = engine.snapshot.activityTags[1]
+        let model = model(engine, client: ActivityTagFake(tagID: tag.id), file: file)
+        model.startAll(); try await waitForFinish(model)
+        XCTAssertEqual(model.batch?.processed.count, 2)
+        XCTAssertEqual(engine.snapshot.tasks.first { $0.id == b.id }?.status, .archived)
+        XCTAssertTrue(engine.snapshot.tasks.allSatisfy { $0.activityTag?.tagID == tag.id })
+        _ = try engine.setTaskActivityTag(taskID: a.id, tagID: manual.id)
+        let reopened = self.model(engine, client: ActivityTagFake(tagID: tag.id), file: file)
+        XCTAssertEqual(reopened.batch?.processed.count, 2)
+        reopened.undoBatch()
+        XCTAssertEqual(engine.snapshot.tasks.first { $0.id == a.id }?.activityTag?.tagID, manual.id)
+        XCTAssertNil(engine.snapshot.tasks.first { $0.id == b.id }?.activityTag)
+    }
+    func testCancelledAndStaleAIResultsDoNotOverwriteUser() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let engine = V2Engine(snapshot: .empty), task = try engine.createTask(title: "A")
+        let ai = engine.snapshot.activityTags[0], manual = engine.snapshot.activityTags[1]
+        let model = model(engine, client: ActivityTagFake(tagID: ai.id, delay: true), file: directory.appendingPathComponent("q.json"))
+        model.startAll()
+        try await Task.sleep(for: .milliseconds(30))
+        _ = try engine.setTaskActivityTag(taskID: task.id, tagID: manual.id)
+        try await waitForFinish(model)
+        XCTAssertEqual(engine.snapshot.tasks.first?.activityTag?.tagID, manual.id)
+        XCTAssertEqual(model.batch?.failures.count, 1)
+        model.resume()
+        try await Task.sleep(for: .milliseconds(30))
+        model.cancel()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(engine.snapshot.tasks.first?.activityTag?.tagID, manual.id)
+        XCTAssertFalse(model.isRunning)
+    }
+}
+
+private struct ActivityTagFake: V2ActivityTagClient {
+    var tagID: String
+    var delay = false
+    func classify(_ request: V2ActivityTagRequest) async throws -> V2ActivityTagOutcome {
+        if delay { try await Task.sleep(for: .milliseconds(100)) }
+        return .tagged(tagID: tagID)
+    }
+}

@@ -430,6 +430,27 @@ final class V2AssistantStoreTests: XCTestCase {
         await store.waitForCurrentTurn()
     }
 
+    func testSiteSearchSendsValidatedQueryToTransport() async throws {
+        let fixture = AssistantFixture()
+        var dependencies = fixture.dependencies()
+        var receivedQuery: String?
+        dependencies.webSearch = { query, _ in receivedQuery = query; return [] }
+        let store = V2AssistantStore(
+            dependencies: dependencies,
+            persistence: fixture.persistence.adapter,
+            initialWorkspace: fixture.persistence.workspace,
+            now: { AssistantFixture.date }
+        )
+
+        store.send("搜索 Swift 官方文档")
+        await fixture.model.waitForRequestCount(1)
+        fixture.model.resolveNext(.webSearch(query: "  site:swift.org Swift  "))
+        await fixture.model.waitForRequestCount(2)
+        XCTAssertEqual(receivedQuery, "site:swift.org Swift")
+        fixture.model.resolveNext(.answer(text: "完成"))
+        await store.waitForCurrentTurn()
+    }
+
     func testWebTimeoutMessageSurvivesInMemoryFailureFallback() async throws {
         let fixture = AssistantFixture()
         fixture.persistence.failSaveNumbers = [3]

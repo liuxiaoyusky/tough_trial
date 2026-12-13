@@ -4,6 +4,7 @@ import AppKit
 /// A single native text surface retains IME composition, selection and text undo across paragraphs.
 struct MacTaskDocumentInput: NSViewRepresentable {
     var text: String
+    var onSubmit: () -> Void
     var onChange: (String, Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -25,6 +26,10 @@ struct MacTaskDocumentInput: NSViewRepresentable {
         editor.drawsBackground = false
         editor.insertionPointColor = NSColor(V2Theme.blue)
         editor.allowsUndo = true
+        editor.onSubmit = { [weak coordinator = context.coordinator] text in
+            coordinator?.parent.onChange(text, false)
+            coordinator?.parent.onSubmit()
+        }
         editor.delegate = context.coordinator
         editor.setAccessibilityIdentifier("mac.tasks.document")
         editor.setAccessibilityLabel("任务内容，第一段为标题，回车后写正文")
@@ -36,9 +41,22 @@ struct MacTaskDocumentInput: NSViewRepresentable {
     }
 
     final class TaskTextView: NSTextView {
+        var onSubmit: ((String) -> Void)?
+        var focusOnAttach = true
+
+        override func keyDown(with event: NSEvent) {
+            let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
+            if (event.keyCode == 36 || event.keyCode == 76), modifiers == .shift,
+               isEditable, !hasMarkedText(), let onSubmit {
+                if !event.isARepeat { onSubmit(string) }
+                return
+            }
+            super.keyDown(with: event)
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            window?.makeFirstResponder(self)
+            if focusOnAttach { window?.makeFirstResponder(self) }
         }
     }
 

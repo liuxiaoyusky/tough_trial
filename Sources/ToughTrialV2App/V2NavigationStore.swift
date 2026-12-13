@@ -2,13 +2,13 @@ import Foundation
 import SwiftUI
 
 struct V2NavigationPreferences: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 1
+    static let currentSchemaVersion = 3
     var schemaVersion: Int = currentSchemaVersion
     var orderedTabIDs: [String]
 }
 
 enum V2NavigationID: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
-    case assistant, today, tasks, capture, recall, ownProfile, transcription, morePlugins
+    case assistant, today, tasks, capture, recall, ownProfile, transcription, exploration, morePlugins
     var id: String { rawValue }
 
     var title: String {
@@ -20,9 +20,12 @@ enum V2NavigationID: String, Codable, CaseIterable, Identifiable, Hashable, Send
         case .recall: "回想"
         case .ownProfile: "我的资料"
         case .transcription: "转录"
-        case .morePlugins: "更多插件"
+        case .exploration: "探索"
+        case .morePlugins: "更多"
         }
     }
+
+    var isInDevelopment: Bool { ![.today, .tasks, .assistant, .exploration, .morePlugins].contains(self) }
 
     var systemImage: String {
         switch self {
@@ -33,6 +36,7 @@ enum V2NavigationID: String, Codable, CaseIterable, Identifiable, Hashable, Send
         case .recall: "clock.arrow.circlepath"
         case .ownProfile: "person.crop.circle"
         case .transcription: "waveform"
+        case .exploration: "safari"
         case .morePlugins: "ellipsis.circle"
         }
     }
@@ -44,7 +48,7 @@ enum V2NavigationID: String, Codable, CaseIterable, Identifiable, Hashable, Send
         case .capture: "capture"
         case .recall: "recall"
         case .transcription: "transcription"
-        case .ownProfile, .morePlugins: nil
+        case .ownProfile, .exploration, .morePlugins: nil
         }
     }
 }
@@ -52,6 +56,12 @@ enum V2NavigationID: String, Codable, CaseIterable, Identifiable, Hashable, Send
 @MainActor
 final class V2NavigationStore: ObservableObject {
     static let shared = V2NavigationStore()
+    static var focusedDefaults: [String] {
+        V2ReleaseScope.isAppStore ? ["today", "tasks", "morePlugins"] : ["today", "tasks", "assistant", "exploration", "morePlugins"]
+    }
+    private static var previousFocusedDefaults: [String] {
+        V2ReleaseScope.isAppStore ? ["today", "tasks", "morePlugins"] : ["today", "tasks", "assistant", "morePlugins"]
+    }
     @Published private(set) var preferences: V2NavigationPreferences
 
     private let defaults: UserDefaults
@@ -63,14 +73,22 @@ final class V2NavigationStore: ObservableObject {
         self.defaults = defaults ?? (testing ? UserDefaults(suiteName: "navigation-ui-\(UUID().uuidString)")! : .standard)
         if let data = self.defaults.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode(V2NavigationPreferences.self, from: data) {
-            preferences = decoded
+            if decoded.schemaVersion < 2 {
+                preferences = V2NavigationPreferences(orderedTabIDs: Self.focusedDefaults)
+            } else if decoded.schemaVersion < V2NavigationPreferences.currentSchemaVersion,
+                      decoded.orderedTabIDs == Self.previousFocusedDefaults {
+                preferences = V2NavigationPreferences(orderedTabIDs: Self.focusedDefaults)
+            } else {
+                preferences = decoded
+            }
         } else {
-            preferences = V2NavigationPreferences(orderedTabIDs: ["assistant", "today", "tasks", "capture", "morePlugins"])
+            preferences = V2NavigationPreferences(orderedTabIDs: Self.focusedDefaults)
         }
+        save()
     }
 
     var orderedTabs: [V2NavigationID] {
-        preferences.orderedTabIDs.compactMap(V2NavigationID.init(rawValue:))
+        preferences.orderedTabIDs.compactMap(V2NavigationID.init(rawValue:)).filter { V2ReleaseScope.allows(navigationID: $0) }
     }
 
     func reconcile(availableIDs: Set<V2NavigationID>) {
@@ -81,7 +99,7 @@ final class V2NavigationStore: ObservableObject {
     }
 
     func add(_ id: V2NavigationID, availableIDs: Set<V2NavigationID>) -> Bool {
-        guard id != .morePlugins, availableIDs.contains(id), orderedTabs.count < 5 else { return false }
+        guard id != .morePlugins, V2ReleaseScope.allows(navigationID: id), availableIDs.contains(id), orderedTabs.count < 5 else { return false }
         guard !preferences.orderedTabIDs.contains(id.rawValue) else { return true }
         let index = preferences.orderedTabIDs.firstIndex(of: V2NavigationID.morePlugins.rawValue) ?? preferences.orderedTabIDs.endIndex
         preferences.orderedTabIDs.insert(id.rawValue, at: index)
@@ -117,7 +135,7 @@ final class V2NavigationStore: ObservableObject {
     }
 
     static func normalize(_ rawIDs: [String], availableIDs: Set<V2NavigationID>) -> [String] {
-        let available = availableIDs.union([.morePlugins])
+        let available = Set(availableIDs.filter { V2ReleaseScope.allows(navigationID: $0) }).union([.morePlugins])
         var result: [V2NavigationID] = []
         for raw in rawIDs {
             guard let id = V2NavigationID(rawValue: raw), available.contains(id), !result.contains(id) else { continue }
@@ -128,7 +146,7 @@ final class V2NavigationStore: ObservableObject {
             if let index = result.lastIndex(where: { $0 != .morePlugins }) { result.remove(at: index) }
             else { break }
         }
-        if result.count < 2, let fallback = V2NavigationID.allCases.first(where: { $0 != .morePlugins && available.contains($0) }) {
+        if result.count < 2, let fallback = (Self.focusedDefaults.compactMap(V2NavigationID.init(rawValue:)) + V2NavigationID.allCases).first(where: { $0 != .morePlugins && available.contains($0) }) {
             result.insert(fallback, at: 0)
         }
         return result.map(\.rawValue)

@@ -17,12 +17,16 @@ struct MacRootView: View {
                     Text("Tough Trial").font(.system(size: 21, weight: .bold, design: .rounded))
                     Text("留一点空间，做重要的事").font(.caption).foregroundStyle(V2Theme.secondary)
                 }.padding(.vertical, 24).padding(.horizontal, 10)
-                ForEach(MacPage.allCases.filter { $0 != .settings && isVisible($0) }) { page in navigation(page) }
+                ForEach([MacPage.today, .tasks, .assistant, .exploration, .more].filter { isVisible($0) }) { page in navigation(page) }
                 Spacer()
+                V2SyncStatusButton(store: store)
                 Label("本地优先", systemImage: "externaldrive").font(.caption).foregroundStyle(V2Theme.secondary).padding(10)
                 navigation(.settings)
             }.padding(14).frame(width: 185).background(V2Theme.ColorRole.surfaceMuted)
-            Group {
+            ZStack {
+                MacTaskWorkspaceView(workspace: model.workspace, store: store, onPlan: { model.openTaskPlan($0) }, isWorkspaceVisible: model.page == .tasks && isVisible(.tasks))
+                    .opacity(model.page == .tasks && isVisible(.tasks) ? 1 : 0).allowsHitTesting(model.page == .tasks && isVisible(.tasks))
+                    .accessibilityHidden(model.page != .tasks || !isVisible(.tasks))
                 if model.page != .settings && !isVisible(model.page) {
                     ContentUnavailableView {
                         Label("功能已停用", systemImage: model.page.symbol)
@@ -31,14 +35,16 @@ struct MacRootView: View {
                 } else {
                     switch model.page {
                     case .today: V2TodayView(store: store)
-                    case .tasks: MacTaskWorkspaceView(workspace: model.workspace, store: store, onPlan: { model.openTaskPlan($0) })
+                    case .tasks: EmptyView()
                     case .capture: V2CaptureView(store: model.capture)
                     case .transcription: V2TranscriptionView(directory: model.directory.appendingPathComponent("transcriptions", isDirectory: true))
                     case .finance: MacFinanceWorkspace(store: model.capture)
                     case .assistant:
                         V2AssistantView(store: model.assistant, appStore: store, onExit: { model.select(.today) }, embedded: true,
                             onOpenSource: { model.openSourceTask($0) })
+                    case .exploration: V2ExplorationView(store: store, openTree: model.openGrowthTree)
                     case .recall: MacRecallView(store: store)
+                    case .more: moreWorkspace
                     case .settings: MacSettingsView(store: store, directory: model.directory)
                     }
                 }
@@ -67,6 +73,15 @@ struct MacRootView: View {
         .alert("内容暂未保存", isPresented: Binding(get: { model.closeIssue != nil }, set: { if !$0 { model.closeIssue = nil } })) {
             Button("返回编辑", role: .cancel) {}
         } message: { Text(model.closeIssue ?? "请检查资料目录的访问权限。") }
+        .onChange(of: store.taskNavigation) { _, navigation in
+            guard let navigation else { return }
+            if navigation.destination == .today {
+                store.state.selectedTaskID = navigation.taskID
+                store.state.selectedTimelineItemID = (store.todayTimelineItems.first { navigation.planID != nil && $0.planItemID == navigation.planID }
+                    ?? store.todayTimelineItems.first { $0.taskID == navigation.taskID })?.id
+                model.select(.today)
+            } else { model.select(.tasks) }
+        }
         .onChange(of: store.isPlanPresented) { _, presented in
             guard presented else { return }
             if let task = store.planningSourceTask {
@@ -77,7 +92,7 @@ struct MacRootView: View {
         .onChange(of: scenePhase) { _, phase in
             guard !model.isShuttingDown else { return }
             store.moduleSceneActive = phase == .active
-            if phase == .active { store.startForegroundScheduleSync() }
+            if phase == .active { store.refreshDailyPlans(); store.startForegroundScheduleSync() }
             else { store.stopForegroundScheduleSync(); _ = model.preserve() }
         }
         .onChange(of: plugins.preferences) { _, _ in
@@ -91,8 +106,32 @@ struct MacRootView: View {
         }
         .onAppear { model.startServices() }
     }
+    private var moreWorkspace: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("更多").font(V2Theme.TypeRole.displayLarge)
+                Text("这些功能仍在完善，你的已有资料会继续保留。")
+                    .foregroundStyle(V2Theme.secondary)
+                ForEach([MacPage.capture, .transcription, .finance, .recall].filter { isVisible($0) }) { page in
+                    Button { model.select(page) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: page.symbol).frame(width: 28)
+                            Text(page.rawValue)
+                            Spacer()
+                            Text("开发中").font(.caption).foregroundStyle(V2Theme.secondary)
+                            Image(systemName: "chevron.right")
+                        }.padding(18).background(V2Theme.ColorRole.surfaceRaised, in: RoundedRectangle(cornerRadius: 16))
+                    }.buttonStyle(.plain).accessibilityIdentifier("mac.more.open.\(page.module)")
+                }
+            }.padding(28).frame(maxWidth: 720, alignment: .leading)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+    private func isSelected(_ page: MacPage) -> Bool {
+        model.page == page || (page == .more && [.capture, .transcription, .finance, .recall].contains(model.page))
+    }
     private func isVisible(_ page: MacPage) -> Bool {
-        if page == .settings { return true }
+        if page == .settings || page == .more { return true }
+        if page == .exploration { return true }
         if page == .finance { return ["ledger", "finance", "budget"].contains { plugins.enabled($0) } }
         return plugins.visible(page == .today ? "today" : page.module)
     }
@@ -100,10 +139,10 @@ struct MacRootView: View {
         Button { model.select(page) } label: {
             Label(page.rawValue, systemImage: page.symbol).font(.system(size: 15, weight: .medium))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                .foregroundStyle(model.page == page ? V2Theme.blue : V2Theme.secondary)
-                .background(model.page == page ? V2Theme.panel : .clear, in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(isSelected(page) ? V2Theme.blue : V2Theme.secondary)
+                .background(isSelected(page) ? V2Theme.panel : .clear, in: RoundedRectangle(cornerRadius: 12))
         }.buttonStyle(.plain).accessibilityIdentifier("mac.nav.\(page.module).\(page.rawValue)")
-            .accessibilityAddTraits(model.page == page ? .isSelected : [])
+            .accessibilityAddTraits(isSelected(page) ? .isSelected : [])
     }
 }
 
@@ -120,7 +159,7 @@ struct MacSettingsView: View {
                 Section("资料与同步") {
                     NavigationLink("GitHub 日程同步") { V2ScheduleGitHubView(store: store) }
                     NavigationLink("日程文件与历史版本") { V2ScheduleFilesView(store: store) }
-                    Text("当前 GitHub 同步范围为任务与日程。随手记、账单、回想、聊天和附件仅保存在本机；全量内容同步尚未开放。")
+                    Text("探索的问题、想法和关联成长树随日程同步。开启随手记同步后，原文和引用附件也可在其他设备查看。")
                         .font(.callout).foregroundStyle(V2Theme.secondary)
                     Button("在 Finder 中查看本机资料") { NSWorkspace.shared.open(directory) }
                 }
@@ -136,6 +175,7 @@ struct MacSettingsView: View {
 struct MacRecallView: View {
     @ObservedObject var store: V2AppStore
     @State private var feedback: String?
+    @State private var showsActivityTime = false
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack {
@@ -145,6 +185,8 @@ struct MacRecallView: View {
                     if store.isRecallDirty && !store.saveRecall() { return }
                     store.selectRecallDate(date); feedback = nil
                 }), displayedComponents: .date).labelsHidden().frame(width: 150)
+                Button("时间投入", systemImage: "chart.bar") { showsActivityTime = true }
+                    .accessibilityIdentifier("recall.activityTime")
                 Button("保存回想") { feedback = store.saveRecall() ? "已保存到本机" : store.errorMessage }
                     .buttonStyle(.borderedProminent).disabled(!store.isRecallDirty)
                     .accessibilityIdentifier("mac.recall.save")
@@ -175,5 +217,6 @@ struct MacRecallView: View {
             Text(feedback ?? (store.isRecallDirty ? "编辑中 · 离开页面时保存到本机" : "用真实经历，慢慢看清自己。"))
                 .font(.caption).foregroundStyle(V2Theme.secondary)
         }.padding(28).background(V2Theme.page)
+            .sheet(isPresented: $showsActivityTime) { V2ActivityTimeView(store: store, date: store.recallDate) }
     }
 }

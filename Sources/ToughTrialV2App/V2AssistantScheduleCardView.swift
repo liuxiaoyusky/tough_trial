@@ -5,6 +5,8 @@ struct V2AssistantScheduleCardView: View {
     let card: V2AgentScheduleCard
     @ObservedObject var store: V2AssistantStore
 
+    @State private var reminderSummary: String?
+
     let onEditTask: (V2AssistantTaskPreview) -> Void
     private var receipt: V2ScheduleReceipt? { store.receipt(for: card) }
     private var tasks: [V2AssistantTaskPreview] { card.taskPreviews(receipt: receipt) }
@@ -60,6 +62,10 @@ struct V2AssistantScheduleCardView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("schedule.task.\(task.id)")
             }
+            if receipt?.undoneAt == nil, let reminderSummary {
+                Label(reminderSummary, systemImage: "bell").font(.subheadline)
+                    .accessibilityIdentifier("schedule.reminder.status")
+            }
             if let receipt {
                 ForEach(Array(receipt.changes.enumerated()), id: \.offset) { _, change in
                     if !isRepresented(change) {
@@ -95,6 +101,12 @@ struct V2AssistantScheduleCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(V2Theme.blue.opacity(0.04), in: RoundedRectangle(cornerRadius: 22))
         .onAppear { store.objectWillChange.send() }
+        .task(id: receipt) {
+            guard let receipt, receipt.undoneAt == nil else { reminderSummary = nil; return }
+            let summary = await store.dependencies.scheduleReminderSummary(receipt)
+            guard !Task.isCancelled else { return }
+            reminderSummary = summary
+        }
 
     }
 

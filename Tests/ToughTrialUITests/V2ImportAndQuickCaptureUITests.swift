@@ -10,7 +10,7 @@ final class V2ImportAndQuickCaptureUITests: XCTestCase {
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_IMPORT"] = "1"
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_QUICK_URL"] = route
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["随手记"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["root.tab.morePlugins"].waitForExistence(timeout: 10))
         return app
     }
     @MainActor func testActualNoteURLColdLaunchOpensEditor() {
@@ -28,7 +28,7 @@ final class V2ImportAndQuickCaptureUITests: XCTestCase {
         XCTAssertTrue(document.waitForExistence(timeout: 5))
         document.tap(); document.typeText("Buy milk")
         app.buttons["quick.task.save"].tap()
-        app.tabBars.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
         XCTAssertTrue(app.staticTexts["Buy milk"].firstMatch.waitForExistence(timeout: 5))
     }
     @MainActor func testQuickLedgerOpensContinuousInput() {
@@ -41,7 +41,8 @@ final class V2ImportAndQuickCaptureUITests: XCTestCase {
     }
     @MainActor func testOrganizingFromLedgerReturnsToRecords() {
         let app = launch()
-        app.tabBars.buttons["随手记"].tap()
+        app.buttons["root.tab.morePlugins"].tap()
+        app.buttons["morePlugins.open.capture"].tap()
         app.segmentedControls.buttons["记账"].tap()
         app.buttons["capture.import"].tap()
         XCTAssertTrue(app.buttons["import.organize"].waitForExistence(timeout: 5))
@@ -51,7 +52,8 @@ final class V2ImportAndQuickCaptureUITests: XCTestCase {
     }
     @MainActor func testImportRecognizesAndSavesSourcesWithoutOrganization() {
         let app = launch()
-        app.tabBars.buttons["随手记"].tap()
+        app.buttons["root.tab.morePlugins"].tap()
+        app.buttons["morePlugins.open.capture"].tap()
         app.buttons["capture.import"].tap()
         XCTAssertTrue(app.staticTexts["测试账单.csv"].waitForExistence(timeout: 5))
         let screenshot = XCTAttachment(screenshot: app.screenshot()); screenshot.name = "import-preview"; screenshot.lifetime = .keepAlways; add(screenshot)
@@ -60,9 +62,9 @@ final class V2ImportAndQuickCaptureUITests: XCTestCase {
         XCTAssertTrue(save.isHittable); save.tap()
         XCTAssertTrue(app.staticTexts["import.saved"].waitForExistence(timeout: 5))
         app.buttons["打开第一条记录"].tap()
-        XCTAssertTrue(app.textViews["capture.input"].waitForExistence(timeout: 5))
-        XCTAssertTrue((app.textViews["capture.input"].value as? String ?? "").contains("午餐"))
-        app.buttons["收起键盘"].firstMatch.tapIfExists()
+        XCTAssertTrue(app.scrollViews["capture.reader"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "午餐")).firstMatch.exists)
+        app.buttons["capture.reader.close"].tap()
         app.segmentedControls.buttons["记账"].tap()
         XCTAssertFalse(app.staticTexts["CNY 28"].exists)
     }

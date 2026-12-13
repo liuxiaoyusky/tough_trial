@@ -16,7 +16,7 @@ struct V2ScheduleConflictPreview: View {
             ForEach(pending.conflict.conflicts) { item in
                 if let resolution = pending.resolutions.first(where: { $0.id == item.id }) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(pending.conflict.local.tasks.first { $0.id == item.objectID }?.title ?? "日程内容").font(.headline)
+                        Text(conflictTitle(item, in: pending.conflict)).font(.headline)
                         Text("原内容：\(text(item.local))").font(.footnote).foregroundStyle(.secondary)
                         Text("处理后：\(chosen(resolution, item: item))").font(.footnote)
                     }
@@ -44,10 +44,29 @@ struct V2ScheduleConflictPreview: View {
         case let .boolean(value): value ? "是" : "否"
         }
     }
+
+    private func conflictTitle(_ item: V2ScheduleConflict, in conflict: V2ScheduleSyncConflict) -> String {
+        let title: String
+        switch item.objectType {
+        case .explorationQuestion:
+            title = conflict.local.explorationQuestions.first { $0.id == item.objectID }?.title
+                ?? conflict.remote.explorationQuestions.first { $0.id == item.objectID }?.title ?? "探索问题"
+        case .task:
+            title = conflict.local.tasks.first { $0.id == item.objectID }?.title
+                ?? conflict.remote.tasks.first { $0.id == item.objectID }?.title ?? "任务"
+        default:
+            title = "日程内容"
+        }
+        return title
+    }
 }
 
 extension V2AppStore {
     func resolveConfiguredScheduleConflict(guidance: String? = nil) async {
+        guard engine.snapshot.scheduleDocumentState?.github?.conflict?.requiresManualReview != true else {
+            scheduleSyncMessage = "探索问题和关联成长树的冲突需要逐项人工选择；内容不会发送给 AI。"
+            return
+        }
         guard !isScheduleSyncing, let ticket = try? V2PluginStore.shared.ticket(["sync", "assistant"]) else { return }
         do {
             let client = V2OpenAICompatibleConflictClient(configuration: try aiProviderSettings.agentConfiguration(), guidance: guidance)
@@ -60,6 +79,10 @@ extension V2AppStore {
     @discardableResult
     func resolveScheduleConflict<Client: V2ScheduleConflictClient>(using client: Client, requiresConfirmation: Bool) async -> Bool {
         guard !isScheduleSyncing, canWrite else { return false }
+        if engine.snapshot.scheduleDocumentState?.github?.conflict?.requiresManualReview == true {
+            scheduleSyncMessage = "探索问题和关联成长树的冲突需要逐项人工选择；内容不会发送给 AI。"
+            return false
+        }
         guard let ticket = try? V2PluginStore.shared.ticket(["sync", "assistant"]) else { scheduleSyncError = "请先开启日程同步和助手。"; return false }
         isScheduleSyncing = true
         scheduleSyncError = nil
@@ -69,6 +92,10 @@ extension V2AppStore {
         do {
             guard let conflict = try engine.refreshScheduleSyncConflict() else {
                 scheduleSyncMessage = "当前修改已消除冲突，可以重新同步。"
+                return false
+            }
+            guard !conflict.requiresManualReview else {
+                scheduleSyncMessage = "探索问题和关联成长树的冲突需要逐项人工选择；内容不会发送给 AI。"
                 return false
             }
             let outcome = try await client.resolve(conflict)
@@ -96,6 +123,7 @@ extension V2AppStore {
     }
 
     func applyScheduleConflict(_ pending: V2PendingScheduleConflict) throws {
+        guard !pending.conflict.requiresManualReview else { throw V2ScheduleConflictResolutionError.invalidChoice }
         try V2PluginStore.shared.require(["sync", "assistant"])
         if let ticket = pending.moduleTicket { try V2PluginStore.shared.validate(ticket) }
         let before = engine.snapshot
@@ -103,7 +131,7 @@ extension V2AppStore {
         highlightedScheduleIDs = Set(engine.snapshot.tasks.filter { task in before.tasks.first { $0.id == task.id } != task }.map(\.id))
             .union(engine.snapshot.planItems.filter { item in before.planItems.first { $0.id == item.id } != item }.map(\.id))
         pendingScheduleConflict = nil
-        scheduleSyncMessage = "AI 已处理冲突，改动已应用，可撤销本次处理。"
+        scheduleSyncMessage = "已应用冲突处理，改动已高亮，可撤销本次处理。"
         refreshAfterScheduleFileChange()
         V2UsageTrace.shared.record(.init(kind: .conflictResolved, source: .sync, operationID: pending.conflict.id))
     }
@@ -114,6 +142,26 @@ extension V2AppStore {
             try applyScheduleConflict(pending)
             await synchronizeConfiguredSchedule(automaticallyResolve: false)
         } catch { scheduleSyncError = error.localizedDescription }
+    }
+
+    func confirmManualScheduleConflict(conflictID: String, resolutions: [V2ScheduleConflictResolution]) async {
+        guard !scheduleSyncBusy, canWrite else { return }
+        do {
+            try V2PluginStore.shared.require(["sync"])
+            guard let conflict = try engine.refreshScheduleSyncConflict(), conflict.id == conflictID,
+                  conflict.requiresManualReview else { throw V2ScheduleConflictResolutionError.stale }
+            _ = try V2ScheduleConflictResolver.resolve(conflict, using: resolutions)
+            let before = engine.snapshot
+            try engine.applyScheduleConflictResolution(conflictID: conflict.id, resolutions: resolutions)
+            highlightedScheduleIDs = Set(engine.snapshot.tasks.filter { task in before.tasks.first { $0.id == task.id } != task }.map(\.id))
+                .union(engine.snapshot.planItems.filter { item in before.planItems.first { $0.id == item.id } != item }.map(\.id))
+            scheduleSyncMessage = "已按你的逐项选择应用冲突，正在同步。"
+            refreshAfterScheduleFileChange()
+            V2UsageTrace.shared.record(.init(kind: .conflictResolved, source: .sync, operationID: conflict.id))
+            await synchronizeConfiguredSchedule(automaticallyResolve: false)
+        } catch {
+            scheduleSyncError = error.localizedDescription
+        }
     }
 
     func undoScheduleConflict(id: String) {

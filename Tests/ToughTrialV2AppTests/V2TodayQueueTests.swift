@@ -52,6 +52,7 @@ final class V2TodayQueueTests: XCTestCase {
         let execution = try engine.startExecution(taskID: task.id, title: task.title, source: .normal, at: now)
         try engine.pauseExecutionSession(sessionID: execution.logicalSessionID, at: now.addingTimeInterval(1))
         let store = V2AppStore(engine: engine)
+        let original = try XCTUnwrap(engine.snapshot.executionSegments.first)
         let paused = try XCTUnwrap(store.state.flattenTasks().first)
         XCTAssertEqual(paused.status, .paused)
         XCTAssertEqual(paused.status.listGroup(hasExecution: true), .inProgress)
@@ -60,7 +61,15 @@ final class V2TodayQueueTests: XCTestCase {
         XCTAssertNotNil(store.setTaskCompletion(taskID: task.id, completed: false, at: now.addingTimeInterval(3)))
         XCTAssertEqual(store.state.flattenTasks().first?.status.listGroup(hasExecution: true), .inProgress)
         XCTAssertTrue(store.todayRunningSessions.isEmpty)
-        XCTAssertEqual(engine.snapshot.executionSegments.count, 1)
+        // Completing a paused session appends a terminal marker, preserving the synced segment.
+        let segments = engine.snapshot.executionSegments
+        XCTAssertEqual(segments.count, 2)
+        XCTAssertEqual(segments.first, original)
+        let marker = try XCTUnwrap(segments.last)
+        XCTAssertEqual(marker.logicalSessionID, execution.logicalSessionID)
+        XCTAssertEqual(marker.endReason, .stopped)
+        XCTAssertEqual(marker.startAt, marker.endAt)
+        XCTAssertEqual(engine.spentDuration(taskID: task.id), 1)
     }
 
     func testTaskListGroupsKeepEveryChildOnceAndExcludeArchivedTasks() throws {

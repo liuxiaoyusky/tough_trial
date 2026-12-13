@@ -4,16 +4,23 @@ import ToughTrialV2Core
 
 struct V2TasksView: View {
     @ObservedObject var store: V2AppStore
+    var isWorkspaceVisible = true
 
     @State private var lens = V2TaskLens.list
+    @State private var listSort = V2TaskListSort.created
+    @State private var listFilter = V2TaskListFilter.current
+    @State private var activityFilter = ""
     @State private var timeScale = V2TaskTimeScale.week
     @State private var timeAnchor = Calendar.current.startOfDay(for: Date())
     @State private var visibleGoalIDs: Set<String> = []
     @State private var isTaskCapturePresented = false
     @State private var presentedTask: V2TaskDetailContext?
-    @State private var lastTaskReceiptID: String?
     @State private var taskActionMessage: String?
     @State private var planTaskAfterDetail: V2TaskNode?
+    @State private var pendingNavigation: V2TaskNavigation?
+    @State private var highlightedTaskID: String?
+    @State private var showRecurringRules = false
+    @State private var recurringRuleToEditID: String?
 
     private var rootTasks: [V2TaskNode] {
         store.state.tasks
@@ -34,15 +41,10 @@ struct V2TasksView: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            if lens == .list || lens == .structure {
-                taskContent
-            } else if lens == .time {
-                timeContent
-            } else {
-                scrollingLensContent
+            if isWorkspaceVisible {
+                lenses
+                if lens != .structure { captureControl }
             }
-
-            captureControl
         }
         .v2ScreenBackground()
         .preferredColorScheme(.light)
@@ -53,26 +55,33 @@ struct V2TasksView: View {
             }
             openAssistantSource()
         }
-        .safeAreaInset(edge: .bottom) {
-            if let message = taskActionMessage {
-                HStack {
-                    Text(message).font(.subheadline)
-                    Spacer()
-                    if let receiptID = lastTaskReceiptID {
-                        Button("撤销") {
-                            if store.undoTaskChange(receiptID: receiptID) {
-                                lastTaskReceiptID = nil
-                                taskActionMessage = "已撤销"
-                            } else { taskActionMessage = store.errorMessage }
-                        }.accessibilityIdentifier("tasks.action.undo")
-                    }
-                    Button { taskActionMessage = nil; lastTaskReceiptID = nil } label: {
-                        Image(systemName: "xmark").frame(width: 44, height: 44)
-                    }.accessibilityLabel("关闭操作提示")
-                }.padding(.horizontal).background(.regularMaterial)
+        .overlay(alignment: .bottomTrailing) {
+            if isWorkspaceVisible && lens != .structure && presentedTask == nil && !showRecurringRules {
+                VStack(alignment: .trailing) {
+                    if let message = taskActionMessage { Text(message).font(.caption).foregroundStyle(.red) }
+                    V2TaskCompletionToast(store: store)
+                }.padding(.horizontal, 18).padding(.bottom, 96)
             }
         }
+        .onChange(of: store.taskNavigation, initial: true) { previous, navigation in
+            guard previous != navigation || navigation?.showTreeOverview == true else { return }
+            guard let navigation, navigation.destination != .today else { return }
+            highlightedTaskID = navigation.taskID
+            presentedTask = nil
+            lens = V2TaskLens(rawValue: navigation.destination.rawValue) ?? .list
+            if navigation.destination == .time,
+               let plan = store.engine.snapshot.planItems.first(where: { $0.id == navigation.planID }) {
+                timeAnchor = plan.date
+            }
+            if navigation.destination == .list {
+                listFilter = navigation.listFilter ?? (store.dailyPresentationTasks.first { $0.id == navigation.taskID }?.status == .done ? .completed : .current)
+                if navigation.clearListFilters { activityFilter = "" }
+            }
+            if navigation.destination == .fishbone { visibleGoalIDs = Set(goals.map(\.id)) }
+            if navigation.openDetails { presentTaskDetailsByID(navigation.taskID) }
+        }
         .onChange(of: store.assistantReturnTaskID) { _, _ in openAssistantSource() }
+        .v2Sheet(isPresented: $showRecurringRules) { V2RecurringRulesView(store: store, initialRuleID: recurringRuleToEditID) }
         .v2Sheet(isPresented: $isTaskCapturePresented) {
             NavigationStack {
                 V2TaskEditor(mode: .create(location: taskCaptureLocationTitle, identifier: lens == .time ? "tasks.timeCapture" : "tasks.capture"), onSave: { title, note in
@@ -89,7 +98,10 @@ struct V2TasksView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
-        .v2Sheet(item: $presentedTask, onDismiss: openPendingPlanTask) { context in
+        .v2Sheet(item: $presentedTask, onDismiss: {
+            openPendingPlanTask()
+            if let pendingNavigation { self.pendingNavigation = nil; store.taskNavigation = pendingNavigation }
+        }) { context in
             V2TaskDetailSheet(
                 context: context,
                 store: store,
@@ -97,80 +109,41 @@ struct V2TasksView: View {
                 onPlan: {
                     planTaskAfterDetail = allTasks.first { $0.id == context.id }
                     presentedTask = nil
-                }
+                },
+                onNavigate: { navigation in pendingNavigation = navigation; presentedTask = nil }
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
     }
 
-    private var timeContent: some View {
+    private var lenses: some View {
         VStack(spacing: 8) {
-            header
-                .padding(.horizontal, 18)
-
-            V2TimeLensView(
-                scale: $timeScale,
-                anchor: $timeAnchor,
-                scheduledTasks: store.state.scheduledTasks,
-                activeTaskIDs: activeTaskIDs,
-                onOpenTask: presentTaskDetailsByID
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .padding(.top, 12)
-        .padding(.bottom, 6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    private var taskContent: some View {
-        VStack(spacing: 8) {
-            header
-                .padding(.horizontal, 18)
-
+            header.padding(.horizontal, 18)
             Group {
-                if lens == .list {
-                    V2TaskListView(tasks: allTasks,
-                                   startedTaskIDs: Set(store.engine.snapshot.executionSegments.compactMap(\.taskID)),
-                                   onOpenDetails: presentTaskDetails,
-                                   onToggleCompletion: toggleTaskCompletion)
-                } else {
-                    V2StructureLensView(tasks: rootTasks, onOpenDetails: presentTaskDetails)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .padding(.top, 12)
-        .padding(.bottom, 6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    private var scrollingLensContent: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 18) {
-                header
-
                 switch lens {
-                case .list, .structure:
-                    EmptyView()
+                case .list:
+                    V2TaskListView(store: store, tasks: allTasks, records: store.dailyPresentationTasks,
+                        startedTaskIDs: store.dailyPresentationStartedTaskIDs,
+                        onOpenDetails: presentTaskDetails, onToggleCompletion: toggleTaskCompletion,
+                        highlightedTaskID: highlightedTaskID, sort: $listSort, filter: $listFilter, activityFilter: $activityFilter)
+                case .structure:
+                    V2GrowthTreeWorkspaceView(store: store)
                 case .time:
-                    EmptyView()
+                    V2TimeLensView(scale: $timeScale, anchor: $timeAnchor, scheduledTasks: store.state.scheduledTasks,
+                        activeTaskIDs: activeTaskIDs, onOpenTask: presentTaskDetailsByID,
+                        requestedPlanID: store.taskNavigation?.destination == .time ? store.taskNavigation?.planID : nil,
+                        onOpenRecurringRules: { recurringRuleToEditID = nil; showRecurringRules = true })
                 case .fishbone:
-                    V2FishboneLensView(
-                        goals: goals,
-                        visibleGoalIDs: activeGoalIDs,
-                        timelineItems: store.state.timelineItems,
-                        tasks: allTasks,
-                        onToggleGoal: toggleGoal,
-                        onOpenTask: presentTaskDetailsByID
-                    )
+                    ScrollView {
+                        V2FishboneLensView(goals: goals, visibleGoalIDs: activeGoalIDs,
+                            timelineItems: store.engine.taskCompletionHistory(calendar: store.calendar), tasks: allTasks,
+                            onToggleGoal: toggleGoal, onOpenTask: presentTaskDetailsByID, highlightedTaskID: highlightedTaskID)
+                            .padding(.horizontal, 18).padding(.bottom, 100)
+                    }
                 }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 12)
-            .padding(.bottom, 112)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.padding(.top, 12)
     }
 
     private var captureControl: some View {
@@ -266,10 +239,9 @@ struct V2TasksView: View {
     }
 
     private func toggleTaskCompletion(_ task: V2TaskNode) {
-        if let receipt = store.setTaskCompletion(taskID: task.id, completed: task.status != .done) {
-            lastTaskReceiptID = receipt.changes.isEmpty ? nil : receipt.id
-            taskActionMessage = receipt.summary
-        } else { taskActionMessage = store.errorMessage; lastTaskReceiptID = nil }
+        if store.setTaskCompletion(taskID: task.id, completed: task.status != .done) != nil {
+            taskActionMessage = nil
+        } else { taskActionMessage = store.errorMessage }
     }
 
     private func dismissTaskCapture() {
@@ -277,11 +249,20 @@ struct V2TasksView: View {
     }
 
     private func presentTaskDetailsByID(_ id: String) {
+        if let rule = store.engine.snapshot.recurringRules.first(where: { $0.taskID == id }) {
+            recurringRuleToEditID = rule.id; showRecurringRules = true
+            return
+        }
         guard let task = allTasks.first(where: { $0.id == id }) else { return }
         presentTaskDetails(task)
     }
 
     private func presentTaskDetails(_ task: V2TaskNode) {
+        if let rule = store.engine.snapshot.recurringRules.first(where: { $0.taskID == task.id }) {
+            recurringRuleToEditID = rule.id
+            showRecurringRules = true
+            return
+        }
         let path = rootTasks.compactMap { taskPath(to: task.id, in: $0) }.first ?? [task]
         presentedTask = V2TaskDetailContext(task: task, path: path.dropLast().map(\.title))
     }
@@ -372,6 +353,7 @@ private struct V2TaskDetailSheet: View {
     @ObservedObject var store: V2AppStore
     let onClose: () -> Void
     let onPlan: () -> Void
+    let onNavigate: (V2TaskNavigation) -> Void
     @State private var editingTask: V2Task?
     @State private var draftKind: V2Task.Kind?
     @State private var lastReceiptID: String?
@@ -379,6 +361,7 @@ private struct V2TaskDetailSheet: View {
 
     private var task: V2TaskNode? { store.state.flattenTasks().first { $0.id == context.id } }
     private var currentTask: V2Task? { store.engine.snapshot.tasks.first { $0.id == context.id } }
+    private var canEdit: Bool { store.canWrite && currentTask.map { $0.status != .archived } == true }
 
     private var classificationSummary: String {
         let kind: String
@@ -404,8 +387,10 @@ private struct V2TaskDetailSheet: View {
                         let classification = V2TaskClassification(kind: draftKind)
                         if let receipt = store.editTask(editingTask, title: title, note: note, classification: classification) {
                             self.editingTask = nil
-                            lastReceiptID = receipt.changes.isEmpty ? nil : receipt.id
-                            actionMessage = "已保存修改"
+                            if !receipt.changes.isEmpty {
+                                lastReceiptID = receipt.id
+                                actionMessage = "已保存修改"
+                            }
                             return nil
                         }
                         return store.errorMessage ?? "保存失败，请重试。"
@@ -418,6 +403,9 @@ private struct V2TaskDetailSheet: View {
             } else {
                 detail
             }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if editingTask == nil { V2TaskCompletionToast(store: store).padding(.horizontal, 20).padding(.bottom, 140) }
         }
         .interactiveDismissDisabled(editingTask != nil)
         .accessibilityIdentifier("tasks.detail.sheet")
@@ -441,18 +429,27 @@ private struct V2TaskDetailSheet: View {
                         }.accessibilityIdentifier("tasks.detail.path")
                     }
                     Button(action: beginEditing) {
-                        Text(task.title)
-                            .font(V2Theme.TypeRole.headlineSmall)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(task.title)
+                                .font(V2Theme.TypeRole.headlineSmall)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if canEdit {
+                                Image(systemName: "pencil")
+                                    .font(.body)
+                                    .foregroundStyle(V2Theme.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(task.title)
                     .accessibilityHint("点击编辑任务内容")
                     .accessibilityIdentifier("tasks.detail.title")
-                    .disabled(!store.canWrite)
+                    .disabled(!canEdit)
                     Button(action: beginEditing) {
-                        Text(task.subtitle.isEmpty ? "点击编辑内容…" : task.subtitle)
+                        Text(task.subtitle.isEmpty ? (canEdit ? "点击编辑内容…" : "暂无正文") : task.subtitle)
                             .foregroundStyle(task.subtitle.isEmpty ? V2Theme.secondary : V2Theme.ColorRole.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -461,7 +458,7 @@ private struct V2TaskDetailSheet: View {
                     .buttonStyle(.plain)
                     .accessibilityHint("在同一份文档中编辑标题和正文")
                     .accessibilityIdentifier(task.subtitle.isEmpty ? "tasks.detail.emptyBody" : "tasks.detail.note")
-                    .disabled(!store.canWrite)
+                    .disabled(!canEdit)
                     VStack(alignment: .leading, spacing: 5) {
                         Text("分类").font(.caption).foregroundStyle(V2Theme.secondary)
                         Text(classificationSummary)
@@ -470,14 +467,31 @@ private struct V2TaskDetailSheet: View {
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("tasks.detail.classification")
+                    V2ActivityTagPicker(store: store, taskID: context.id)
+                    V2ExecutionHistoryButton(store: store, taskID: context.id)
+                    if let currentTask {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("添加：" + V2TaskListPresentation.fullTimestamp(currentTask.createdAt))
+                            Text("更新：" + V2TaskListPresentation.fullTimestamp(currentTask.updatedAt))
+                        }.font(.caption).foregroundStyle(V2Theme.secondary)
+                            .accessibilityIdentifier("tasks.detail.timestamps")
+                    }
+                    V2TaskActionsView(store: store, taskID: task.id, onNavigate: onNavigate)
                     Divider()
                     VStack(alignment: .leading, spacing: 10) {
                         Text(task.status == .done ? "已完成" : task.status == .active ? "进行中" : task.status == .paused ? "已暂停" : "未开始")
                             .accessibilityIdentifier("tasks.detail.status")
-                        Label("累计用时 \(task.spentMinutes) 分钟", systemImage: "clock")
-                            .accessibilityIdentifier("tasks.detail.duration")
+                        if let running = store.todayRunningSessions.first(where: { $0.taskID == task.id }) {
+                            let base = store.lifetimeSeconds(for: running, at: running.sampledAt ?? Date())
+                            V2SessionClock(session: running) { delta in
+                                Label("累计用时 \((base + delta) / 60) 分钟", systemImage: "clock")
+                            }.accessibilityIdentifier("tasks.detail.duration")
+                        } else {
+                            Label("累计用时 \(task.spentMinutes) 分钟", systemImage: "clock")
+                                .accessibilityIdentifier("tasks.detail.duration")
+                        }
                         if store.state.activeSessions.contains(where: { $0.taskID == task.id }) {
-                            Text("此任务仍有计时记录进行中或暂停中。标记完成不会结束计时，可在今天结束时间段。")
+                            Text("完成会结束本任务的计时。撤销保留已记录用时，不会自动重新计时。")
                                 .font(.footnote).foregroundStyle(V2Theme.secondary)
                         }
                     }
@@ -518,16 +532,18 @@ private struct V2TaskDetailSheet: View {
                 }
                 if let task {
                     Button(task.status == .done ? "恢复为未完成" : "标记完成") {
-                        if let receipt = store.setTaskCompletion(taskID: task.id, completed: task.status != .done) {
-                            lastReceiptID = receipt.changes.isEmpty ? nil : receipt.id
-                            actionMessage = receipt.summary
+                        if store.setTaskCompletion(taskID: task.id, completed: task.status != .done) != nil {
+                            lastReceiptID = nil
+                            actionMessage = nil
                         } else { actionMessage = store.errorMessage; lastReceiptID = nil }
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("tasks.detail.complete")
+                    if !V2ReleaseScope.isAppStore {
                     Button(action: onPlan) { Label("AI 计划", systemImage: "sparkles").frame(maxWidth: .infinity, minHeight: 44) }
                         .accessibilityIdentifier("tasks.detail.aiPlan")
+                    }
                 }
             }.padding(.horizontal, 20).padding(.vertical, 10).background(.regularMaterial)
         }
@@ -535,78 +551,93 @@ private struct V2TaskDetailSheet: View {
 }
 
 private struct V2TaskListView: View {
+    @ObservedObject var store: V2AppStore
     @Environment(\.scheduleHighlightedIDs) private var highlightedIDs
     let tasks: [V2TaskNode]
+    let records: [V2Task]
     let startedTaskIDs: Set<String>
     let onOpenDetails: (V2TaskNode) -> Void
     let onToggleCompletion: (V2TaskNode) -> Void
+    var highlightedTaskID: String? = nil
+
+    @Binding var sort: V2TaskListSort
+    @Binding var filter: V2TaskListFilter
+    @Binding var activityFilter: String
 
     var body: some View {
-        if tasks.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "square.stack.3d.up")
-                    .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(V2Theme.tertiary)
-                    .accessibilityHidden(true)
-                Text("还没有任务")
-                    .font(V2Theme.TypeRole.titleLarge)
-                    .foregroundStyle(V2Theme.ink)
-                Text("记下要做的事，从一件小事开始。")
-                    .font(V2Theme.TypeRole.bodyMedium)
-                    .foregroundStyle(V2Theme.secondary)
-                    .multilineTextAlignment(.center)
+        VStack(spacing: 12) {
+            HStack {
+                Picker("排序", selection: $sort) {
+                    ForEach(V2TaskListSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.pickerStyle(.menu).accessibilityIdentifier("tasks.list.sort")
+                Spacer()
+            }.padding(.horizontal, 18)
+            V2ActivityTagFilter(store: store, selection: $activityFilter).padding(.horizontal, 18)
+            Picker("任务状态", selection: $filter) {
+                ForEach(V2TaskListFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented).padding(.horizontal, 18)
+                .accessibilityIdentifier("tasks.list.filter")
+            TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                list(at: timeline.date)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                    ForEach(V2TaskListGroup.allCases, id: \.rawValue) { group in
-                        let items = tasks.filter { $0.status.listGroup(hasExecution: startedTaskIDs.contains($0.id)) == group }
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("\(group.title) \(Text("· \(items.count)").font(V2Theme.TypeRole.bodySmall).foregroundStyle(V2Theme.secondary))")
-                                .font(V2Theme.TypeRole.titleMedium)
-                                .foregroundStyle(group == .completed ? V2Theme.secondary : V2Theme.ink)
-                                .accessibilityLabel("\(group.title) · \(items.count)")
-                                .accessibilityAddTraits(.isHeader)
-                                .accessibilityIdentifier("tasks.list.group.\(group.rawValue)")
-
-                            if items.isEmpty {
-                                Text("暂无\(group.title)的任务")
-                                    .font(V2Theme.TypeRole.bodySmall)
-                                    .foregroundStyle(V2Theme.secondary)
-                            } else {
-                                LazyVStack(spacing: 0) {
-                                    ForEach(items, id: \.id) { task in
-                                        taskRow(task)
-                                            .id("\(group.rawValue):\(task.id):\(task.status.rawValue)")
-                                        if task.id != items.last?.id {
-                                            Rectangle()
-                                                .fill(V2Theme.line.opacity(0.55))
-                                                .frame(height: 1)
-                                                .padding(.leading, 64)
-                                        }
-                                    }
-                                }
-                                .background(group == .completed ? .clear : V2Theme.ColorRole.surfaceRaised,
-                                            in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 8)
-                .padding(.bottom, 100)
-            }
-            .accessibilityIdentifier("tasks.list")
         }
     }
 
-    private func taskRow(_ task: V2TaskNode) -> some View {
+    private func list(at now: Date) -> some View {
+        let nodes = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+        let sections = V2TaskListPresentation.sections(tasks: records.filter { nodes[$0.id] != nil && V2ActivityTagFilter.matches($0, selection: activityFilter) },
+            sort: sort, filter: filter, startedTaskIDs: startedTaskIDs, now: now)
+        return Group {
+            if sections.isEmpty {
+                V2EmptyLensView(title: tasks.isEmpty ? "还没有任务" : "暂无\(filter.title)的任务",
+                    detail: tasks.isEmpty ? "记下要做的事，从一件小事开始。" : "试试切换到其他状态。")
+                    .frame(maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        ForEach(sections) { section in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("\(section.id.title) · \(section.tasks.count)")
+                                    .font(V2Theme.TypeRole.titleMedium)
+                                    .foregroundStyle(V2Theme.secondary)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .accessibilityIdentifier("tasks.list.group.\(section.id.rawValue)")
+                                LazyVStack(spacing: 0) {
+                                    ForEach(section.tasks) { record in
+                                        if let task = nodes[record.id] {
+                                            taskRow(task, record: record, now: now)
+                                                .background(highlightedTaskID == task.id ? V2Theme.ColorRole.primaryContainer : .clear)
+                                                .id(task.id)
+                                            if record.id != section.tasks.last?.id {
+                                                Rectangle().fill(V2Theme.line.opacity(0.55)).frame(height: 1).padding(.leading, 64)
+                                            }
+                                        }
+                                    }
+                                }.background(V2Theme.ColorRole.surfaceRaised,
+                                             in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            }
+                        }
+                    }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 100)
+                }.accessibilityIdentifier("tasks.list")
+                    .onAppear {
+                        if let id = highlightedTaskID { DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) } }
+                    }
+                    .onChange(of: store.taskNavigation) { _, navigation in
+                        if let navigation, navigation.destination == .list {
+                            DispatchQueue.main.async { proxy.scrollTo(navigation.taskID, anchor: .center) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func taskRow(_ task: V2TaskNode, record: V2Task, now: Date) -> some View {
         HStack(spacing: 8) {
             if task.children.isEmpty {
                 Button { onToggleCompletion(task) } label: {
-                    Image(systemName: task.status == .done ? "checkmark.circle.fill" : "circle")
+                    Image(systemName: store.engine.dailyPlanItem(taskID: task.id, at: store.dailyRulesNow())?.status == .notCompleted ? "minus.circle.fill" : task.status == .done ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 20))
                         .foregroundStyle(V2Theme.secondary)
                         .frame(width: 44, height: 44)
@@ -614,13 +645,14 @@ private struct V2TaskListView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(task.status == .done ? "恢复未完成" : "完成")：\(task.title)")
-                .accessibilityValue(task.status == .done ? "已完成" : "未完成")
+                .accessibilityValue(store.engine.dailyPlanItem(taskID: task.id, at: store.dailyRulesNow())?.status == .notCompleted ? "今天没做" : task.status == .done ? "已完成" : "未完成")
                 .accessibilityIdentifier("tasks.complete.\(task.id)")
             } else {
                 Image(systemName: "arrow.triangle.branch")
                     .foregroundStyle(V2Theme.secondary).frame(width: 44, height: 44)
                     .accessibilityHidden(true)
             }
+            VStack(alignment: .leading, spacing: 0) {
             Button { onOpenDetails(task) } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {
@@ -640,6 +672,16 @@ private struct V2TaskListView: View {
                                 .background(task.status == .active ? V2Theme.ColorRole.taskActiveContainer : V2Theme.ColorRole.taskPausedContainer,
                                             in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
+                        Text(V2TaskListPresentation.timestampSummary(record, now: now))
+                            .font(V2Theme.TypeRole.bodySmall).foregroundStyle(V2Theme.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let plan = store.engine.dailyPlanItem(taskID: task.id, at: store.dailyRulesNow()), let occurrence = plan.dailyOccurrence {
+                            Text(occurrence.localDay + (plan.status == .notCompleted ? " · 今天没做" : ""))
+                                .font(V2Theme.TypeRole.bodySmall).foregroundStyle(V2Theme.tertiary)
+                            if let note = plan.note, !note.isEmpty {
+                                Text(note).font(V2Theme.TypeRole.bodySmall).foregroundStyle(V2Theme.secondary).lineLimit(3)
+                            }
+                        }
                         if !task.children.isEmpty {
                             Text("\(task.children.count) 个子任务")
                                 .font(V2Theme.TypeRole.bodySmall)
@@ -656,7 +698,14 @@ private struct V2TaskListView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(task.title)
+            .accessibilityIdentifier("tasks.list.open.\(task.id)")
             .accessibilityValue(statusLabel(task))
+            .accessibilityHint(V2TaskListPresentation.timestampSummary(record, now: now))
+            if task.status != .done && !store.engine.snapshot.recurringRules.contains(where: { $0.taskID == task.id }) {
+                V2TaskActionsView(store: store, taskID: task.id, compact: true,
+                    onNavigate: { store.taskNavigation = $0 })
+            }
+            }
 
         }
         .padding(.horizontal, 12)
@@ -668,6 +717,7 @@ private struct V2TaskListView: View {
     }
 
     private func statusLabel(_ task: V2TaskNode) -> String {
+        if store.engine.dailyPlanItem(taskID: task.id, at: store.dailyRulesNow())?.status == .notCompleted { return "今天没做" }
         if task.status == .paused { return "已暂停" }
         if task.status == .planned && startedTaskIDs.contains(task.id) { return "待继续" }
         return task.status.listGroup.title
@@ -694,6 +744,7 @@ struct V2FishboneLensView: View {
     let tasks: [V2TaskNode]
     let onToggleGoal: (String) -> Void
     let onOpenTask: (String) -> Void
+    var highlightedTaskID: String? = nil
 
     private var visibleDoneItems: [V2FishboneItem] {
         timelineItems.compactMap { item in
@@ -752,11 +803,14 @@ struct V2FishboneLensView: View {
             if visibleDoneItems.isEmpty {
                 V2EmptyLensView(title: "还没有可见完成节点", detail: "勾选目标后，完成过的任务会沉到同一条轴线上。")
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    V2FishboneAxis(items: visibleDoneItems, onOpenTask: onOpenTask)
-                        .frame(width: max(360, CGFloat(visibleDoneItems.count) * 150 + 180), height: 410)
-                        .padding(.vertical, 8)
-                        .padding(.trailing, 18)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        V2FishboneAxis(items: visibleDoneItems, onOpenTask: onOpenTask, highlightedTaskID: highlightedTaskID)
+                            .frame(width: max(360, CGFloat(visibleDoneItems.count) * 150 + 180), height: 410)
+                            .padding(.vertical, 8).padding(.trailing, 18)
+                    }
+                    .onAppear { if let highlightedTaskID { proxy.scrollTo(highlightedTaskID, anchor: .center) } }
+                    .onChange(of: highlightedTaskID) { _, id in if let id { proxy.scrollTo(id, anchor: .center) } }
                 }
             }
         }
@@ -776,6 +830,7 @@ private struct V2FishboneItem: Identifiable {
 private struct V2FishboneAxis: View {
     let items: [V2FishboneItem]
     let onOpenTask: (String) -> Void
+    var highlightedTaskID: String?
 
     var body: some View {
         GeometryReader { proxy in
@@ -818,6 +873,8 @@ private struct V2FishboneAxis: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("查看详情：\(item.title)")
                             .accessibilityIdentifier("tasks.fishbone.details.\(taskID)")
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(highlightedTaskID == taskID ? V2Theme.blue : .clear, lineWidth: 2))
+                            .id(taskID)
                         } else {
                             V2FishboneEventCard(item: item, isAbove: above)
                         }

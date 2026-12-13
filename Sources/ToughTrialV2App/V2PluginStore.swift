@@ -364,9 +364,10 @@ final class V2PluginStore: ObservableObject {
     }
 
     private static func descriptors(_ manifests: [V2PluginManifest], _ packages: [V2PluginPackage]) -> [V2ModuleDescriptor] {
-        V2ModuleDescriptor.builtins
+        (V2ModuleDescriptor.builtins
             + manifests.map { .init(id: $0.id, name: $0.name, dependencies: ["core.capture"]) }
-            + packages.map { .init(id: $0.id, name: $0.name, dependencies: ["core.capture"]) }
+            + packages.map { .init(id: $0.id, name: $0.name, dependencies: ["core.capture"]) })
+            .filter { V2ReleaseScope.allows(moduleID: $0.id) }
     }
 
     func enabled(_ id: String) -> Bool {

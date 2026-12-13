@@ -531,6 +531,25 @@ extension V2AssistantStore {
             Self.clearPlanArtifact(draft.id, in: &workspace, sessionID: session.id, at: now())
             changed = true
         }
+        for sessionIndex in workspace.sessions.indices {
+            for messageIndex in workspace.sessions[sessionIndex].messages.indices {
+                let parts = workspace.sessions[sessionIndex].messages[messageIndex].parts
+                let receipts = parts.compactMap { part -> V2ScheduleReceipt? in
+                    guard case .schedule(let card) = part else { return nil }
+                    return dependencies.scheduleReceipt(card.requestID)
+                }
+                guard !receipts.isEmpty else { continue }
+                let status = receipts.allSatisfy { $0.undoneAt != nil }
+                    ? "这次修改已撤销，没有再次执行。" : "已更新日程。下面是实际修改，可整次撤销。"
+                for partIndex in parts.indices {
+                    if case .text(let text) = parts[partIndex],
+                       ["已整理好，确认后执行。", "请检查下面的修改，确认后执行。"].contains(text) {
+                        workspace.sessions[sessionIndex].messages[messageIndex].parts[partIndex] = .text(status)
+                        changed = true
+                    }
+                }
+            }
+        }
         return changed
     }
 

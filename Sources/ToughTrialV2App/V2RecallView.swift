@@ -24,6 +24,8 @@ struct V2RecallView: View {
     @State private var inkColor = V2Theme.ColorRole.primary
     @State private var isEditorFocused = false
     @State private var drawingErrorMessage: String?
+    @State private var showsAIAnalysis = false
+    @State private var showsActivityTime = false
 
     private let calendar = Calendar.current
     private let drawingStore: V2RecallDrawingStore
@@ -85,6 +87,10 @@ struct V2RecallView: View {
                 Text(drawingErrorMessage ?? store.errorMessage ?? "请稍后再试。")
             }
             .onDisappear(perform: cacheDrawingDraft)
+            .v2Sheet(isPresented: $showsActivityTime) { V2ActivityTimeView(store: store, date: store.recallDate) }
+            .v2Sheet(isPresented: $showsAIAnalysis) {
+                V2RecallAnalysisView(store: store)
+            }
             .v2ScreenBackground()
         }
     }
@@ -428,6 +434,16 @@ struct V2RecallView: View {
                     Label(referenceButtonTitle, systemImage: "quote.opening")
                 }
                 .buttonStyle(RecallToolbarButtonStyle(isPrimary: false))
+
+                Button { showsActivityTime = true } label: {
+                    Label("时间投入", systemImage: "chart.bar")
+                }.buttonStyle(RecallToolbarButtonStyle(isPrimary: false))
+                    .accessibilityIdentifier("recall.activityTime")
+                Button { showsAIAnalysis = true } label: {
+                    Label("AI 总结", systemImage: "sparkles")
+                }
+                .buttonStyle(RecallToolbarButtonStyle(isPrimary: false))
+                .accessibilityIdentifier("recall.analysis.open")
             }
 
             Spacer(minLength: 0)

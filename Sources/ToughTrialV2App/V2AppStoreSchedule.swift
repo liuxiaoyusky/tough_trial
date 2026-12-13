@@ -29,6 +29,26 @@ extension V2AppStore {
             if testing {
                 let respond = model.respond
                 model.respond = { request in
+                    #if DEBUG
+                    if environment["TOUGH_TRIAL_UI_TEST_ALARMS"] == "1" {
+                        if let observation = request.observations.last {
+                            return .init(action: .answer(text: observation.summary), providerLabel: "UI 测试 Agent", model: "deterministic-ui-test")
+                        }
+                        let args: [String: String]
+                        let tool: String
+                        if request.userText.contains("查看") {
+                            args = [:]; tool = V2AlarmTools.listID
+                        } else {
+                            let date = Date().addingTimeInterval(110)
+                            let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
+                            formatter.dateFormat = "yyyy-MM-dd"
+                            let day = formatter.string(from: date); formatter.dateFormat = "HH:mm"
+                            args = ["action": "create", "title": "Alarm delivery fixture", "day": day, "time": formatter.string(from: date)]
+                            tool = V2AlarmTools.manageID
+                        }
+                        return .init(action: .toolCall(.init(toolID: tool, argumentsJSON: try JSONEncoder().encode(args))), providerLabel: "UI 测试 Agent", model: "deterministic-ui-test")
+                    }
+                    #endif
                     if environment["TOUGH_TRIAL_UI_TEST_TASK_CARDS"] == "1" {
                         if !request.observations.isEmpty {
                             return .init(action: .answer(text: "修改已保存。"), providerLabel: "UI 测试 Agent", model: "deterministic-ui-test")
@@ -105,8 +125,11 @@ extension V2AppStore {
             } catch { throw V2ScheduleUIError(underlying: error) }
             self.highlightedScheduleIDs = Set(receipt.changes.map(\.entityID))
             self.refreshProjection(at: date)
-            self.refreshScheduleReminders(receipt, at: date)
+            self.refreshScheduleReminders(receipt, at: date, requestPermission: true)
             return receipt
+        }
+        dependencies.scheduleReminderSummary = { [weak self] receipt in
+            await self?.reminderSummary(for: receipt)
         }
         dependencies.scheduleReceipt = { [weak self] requestID in
             self?.engine.snapshot.scheduleReceipts.first { $0.requestID == requestID }
@@ -127,24 +150,58 @@ extension V2AppStore {
         return dependencies
     }
 
-    func refreshScheduleReminders(_ receipt: V2ScheduleReceipt, at date: Date) {
+    func reminderSummary(for receipt: V2ScheduleReceipt) async -> String? {
+        guard receipt.undoneAt == nil else { return nil }
+        await scheduleReminderTask?.value
+        let ids = Set(receipt.changes.compactMap { $0.afterPlanItem?.id })
+        let items = planReminderItems().filter { ids.contains($0.id) && $0.startAt != nil }
+        var labels: [String] = []
+        for item in items {
+            let status = await notificationService.reminderState(for: item)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN"); formatter.timeZone = calendar.timeZone
+            formatter.dateFormat = "M月d日 HH:mm"
+            labels.append(formatter.string(from: item.startAt!) + " · " + status.rawValue)
+        }
+        return labels.isEmpty ? nil : labels.joined(separator: "\n")
+    }
+
+    /// Recover local reminders after returning from Settings or reopening the app.
+    func reconcilePlanReminders() {
+        guard canWrite, V2PluginStore.shared.enabled("tasks") else { return }
+        let previous = scheduleReminderTask
+        scheduleReminderTask = Task { [weak self] in
+            await previous?.value
+            guard let self, !Task.isCancelled else { return }
+            do {
+                try await self.notificationService.rebuildOwned(planItems: self.planReminderItems(), now: Date(), calendar: self.calendar)
+            } catch { /* The detail status explains permission/failure; launch does not open a dialog. */ }
+        }
+    }
+
+    func refreshScheduleReminders(_ receipt: V2ScheduleReceipt, at date: Date, requestPermission: Bool = false) {
         let taskIDs = Set(receipt.changes.filter { $0.entityKind == .task }.map(\.entityID))
         let planIDs = Set(receipt.changes.filter { $0.entityKind == .planItem }.map(\.entityID))
         let previous = scheduleReminderTask
         scheduleReminderTask = Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            let snapshot = self.engine.snapshot
-            let affected = planIDs.union(snapshot.planItems.filter { $0.taskID.map(taskIDs.contains) == true }.map(\.id))
-            let eligible = snapshot.planItems.filter { item in
-                guard affected.contains(item.id) else { return false }
-                let task = snapshot.tasks.first { $0.id == item.taskID }
-                return task?.status != .done && task?.status != .archived
-            }
             do {
+                // Only an explicit saved time requests permission; undo/sync never opens a dialog.
+                let asksForTime = receipt.changes.contains { change in
+                    change.afterPlanItem?.startAt != nil && change.afterPlanItem?.startAt != change.beforePlanItem?.startAt
+                }
+                if requestPermission && asksForTime {
+                    let status = await self.notificationService.authorizationStatus()
+                    if status == .notDetermined { try await self.notificationService.requestPermission() }
+                }
+                // Re-read after permission: completion/undo may have changed the plans meanwhile.
+                let snapshot = self.engine.snapshot
+                let affected = planIDs.union(snapshot.planItems.filter { $0.taskID.map(taskIDs.contains) == true }.map(\.id))
+                let eligible = self.planReminderItems().filter { affected.contains($0.id) }
                 try await self.notificationService.replaceIfAuthorized(planItems: eligible,
                     affectedIDs: affected, now: Date(), calendar: self.calendar)
-            } catch { self.errorMessage = "日程已保存，提醒暂时未能更新。" }
+            } catch { self.errorMessage = "日程已保存，手机提醒尚未设置。请在任务详情开启通知或重试。" }
         }
     }
 

@@ -8,10 +8,24 @@ struct V2TaskDocumentInput: NSViewRepresentable {
     @Binding var isFocused: Bool
     let isEnabled: Bool
     let identifier: String
+    var onSubmit: () -> Void = {}
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        let view = scroll.documentView as! NSTextView
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        let view = MacTaskDocumentInput.TaskTextView(frame: .zero)
+        view.focusOnAttach = false
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        view.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        scroll.documentView = view
+        view.onSubmit = { [weak coordinator = context.coordinator] text in
+            guard let coordinator, coordinator.parent.isEnabled else { return }
+            coordinator.parent.text = text
+            coordinator.parent.onSubmit()
+        }
         view.isRichText = false; view.allowsUndo = true
         view.drawsBackground = false; scroll.drawsBackground = false
         view.textContainerInset = NSSize(width: 2, height: 12)

@@ -23,11 +23,12 @@ struct V2CaptureNoteCard: View {
     let source: String?
     var openSource: (() -> Void)? = nil
     @State private var showsSource = false
+    @ScaledMetric(relativeTo: .body) private var readingFontSize = 18.0
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(note.kind.label).font(.caption).foregroundStyle(V2Theme.blue)
             if let title = note.title { Text(title).font(.headline) }
-            Text(note.text)
+            V2MarkdownContent(text: note.text, fontSize: readingFontSize)
             if source != nil || openSource != nil {
                 Button("查看原文") {
                     if let openSource { openSource() } else { showsSource = true }
@@ -37,7 +38,7 @@ struct V2CaptureNoteCard: View {
             .background(V2Theme.panel, in: RoundedRectangle(cornerRadius: 16))
             .v2Sheet(isPresented: $showsSource) {
                 NavigationStack {
-                    ScrollView { Text(source ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(20) }
+                    ScrollView { V2MarkdownContent(text: source ?? "", fontSize: readingFontSize).frame(maxWidth: 760, alignment: .leading).padding(24).frame(maxWidth: .infinity) }
                         .navigationTitle("输入原文")
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showsSource = false } } }
                 }

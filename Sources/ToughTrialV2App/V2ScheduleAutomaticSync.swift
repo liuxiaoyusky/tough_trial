@@ -5,6 +5,7 @@ extension V2AppStore {
     func startForegroundScheduleSync() {
         guard !isStoppingServices else { return }
         guard V2PluginStore.shared.enabled("sync") else { stopForegroundScheduleSync(); return }
+        startForegroundCaptureSync()
         let environment = ProcessInfo.processInfo.environment
         guard environment["TOUGH_TRIAL_UI_TESTING"] != "1", environment["TOUGH_TRIAL_UI_TEST_EMPTY"] != "1",
               foregroundScheduleSyncTask == nil else { return }
@@ -14,11 +15,13 @@ extension V2AppStore {
     func stopForegroundScheduleSync() {
         foregroundScheduleSyncTask?.cancel()
         foregroundScheduleSyncTask = nil
+        foregroundCaptureSyncTask?.cancel()
+        foregroundCaptureSyncTask = nil
     }
 
     static func shouldAutomaticallySync(_ github: V2ScheduleGitHubState, document: V2ScheduleDocument,
                                         lastCheckedAt: Date, now: Date, isBusy: Bool, needsConfirmation: Bool) -> Bool {
-        guard github.automaticSyncEnabled != false, !isBusy, !needsConfirmation, github.conflict == nil,
+        guard github.automaticSyncEnabled != false, !isBusy, !needsConfirmation, github.conflict == nil, github.initialMerge == nil,
               github.lastFailure != .authorization, github.lastFailure != .invalidDocument else { return false }
         // Saving a destination alone does not upload data; the first connection is user initiated.
         guard github.lastSyncedAt != nil || github.lastFailure != nil || github.activeAttemptID != nil else { return false }
@@ -32,7 +35,7 @@ extension V2AppStore {
         while !Task.isCancelled {
             if let state = engine.snapshot.scheduleDocumentState, let github = state.github,
                Self.shouldAutomaticallySync(github, document: engine.snapshot.scheduleDocument(using: state.document),
-                   lastCheckedAt: lastCheckedAt, now: Date(), isBusy: isScheduleSyncing, needsConfirmation: pendingScheduleConflict != nil) {
+                   lastCheckedAt: lastCheckedAt, now: Date(), isBusy: scheduleSyncBusy, needsConfirmation: pendingScheduleConflict != nil) {
                 lastCheckedAt = Date()
                 await synchronizeConfiguredSchedule()
             }

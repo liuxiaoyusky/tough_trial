@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).transcription.*</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -51,12 +55,20 @@
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>按你的要求设置到点响铃的闹钟，可在助手里查看、修改或取消。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于把你主动录入的语音转成任务或计划文字。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>用于把你主动录入的语音转成可编辑文字。</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>ToughTrialGitHubClientID</key>
+	<string>$(TOUGH_TRIAL_GITHUB_CLIENT_ID)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>processing</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

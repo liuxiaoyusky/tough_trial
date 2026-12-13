@@ -23,12 +23,15 @@ struct V2CaptureView: View {
     @State private var ledgerForm = false
     @State private var taskForm = false
     @State private var importForm = false
+    @State private var readingEntry: V2CaptureEntry?
+    @State private var importedEntryToRead: V2CaptureEntry?
     @State private var confirmReplacement = false
     @State private var categoryEntry: V2LedgerEntry?
     @State private var isReadingImage = false
     @State private var audioPlayer: AVAudioPlayer?
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var editorFocused: Bool
+    @ScaledMetric(relativeTo: .body) private var composerFontSize = 18.0
 
     init(appStore: V2AppStore, client: (any V2CaptureClient)? = nil, quickRequest: Binding<V2QuickCaptureRequest?> = .constant(nil)) {
         _quickRequest = quickRequest
@@ -42,6 +45,10 @@ struct V2CaptureView: View {
         NavigationStack {
             captureContent
             .onAppear {
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TESTING"] == "1",
+                   ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TEST_CAPTURE_READING"] == "1" { store.seedReadingFixture() }
+                #endif
                 #if DEBUG && os(iOS)
                 if ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TEST_FINANCE"] == "1" { store.seedFinanceAttachmentFixture() }
                 #endif
@@ -58,6 +65,7 @@ struct V2CaptureView: View {
             .onChange(of: taskForm) { _, _ in consumeQuickRequest() }
             .onChange(of: handwriting) { _, _ in consumeQuickRequest() }
             .onChange(of: importForm) { _, _ in consumeQuickRequest() }
+            .onChange(of: readingEntry?.id) { _, _ in consumeQuickRequest() }
             .onChange(of: categoryEntry?.id) { _, _ in consumeQuickRequest() }
             .onChange(of: confirmReplacement) { _, _ in consumeQuickRequest() }
             .onDisappear { if !store.isOrganizing { _ = store.saveDraft() }; speech.cancel(); speech.onRecordingCaptured = nil; audioPlayer?.stop() }
@@ -102,9 +110,9 @@ struct V2CaptureView: View {
                     case 2: inbox
                     default: notes
                     }
-                    Text("仅保存在本机 · 原文与附件可回看")
+                    Text("原文与附件可回看 · 同步状态见顶部")
                         .font(.caption).foregroundStyle(V2Theme.tertiary).frame(maxWidth: .infinity)
-                }.padding(20)
+                }.frame(maxWidth: 920).padding(20).frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
             .allowsHitTesting(!isReadingImage)
@@ -150,7 +158,16 @@ struct V2CaptureView: View {
                 Button("确认替换为新结果") { if let batch = store.activeBatch { store.replaceResults(batch) } }
             } message: { Text("将先撤回下方列出的旧结果，再保存新结果。已有后续修改时整组操作会停止；新账单的类别仍需确认。") }
             .v2Sheet(isPresented: $taskForm) { V2QuickTaskForm(store: store) }
-            .v2Sheet(isPresented: $importForm) { V2ExternalImportView(captureStore: store, onOrganize: { section = 0 }) }
+            .v2Sheet(isPresented: $importForm, onDismiss: {
+                if let entry = importedEntryToRead { importedEntryToRead = nil; read(entry) }
+            }) {
+                V2ExternalImportView(captureStore: store, onOrganize: { section = 0 }, onRead: { importedEntryToRead = $0 })
+            }
+            .v2Sheet(item: $readingEntry) { entry in
+                V2CaptureReaderView(store: store, entry: entry) { source in
+                    store.open(source); section = 0
+                }
+            }
             .v2Sheet(isPresented: $ledgerForm) { V2CaptureLedgerForm(store: store) }
             .v2Sheet(item: $categoryEntry) { entry in V2CaptureCategorySheet(store: store, entry: entry) }
             .alert("暂未完成", isPresented: Binding(get: { !ledgerForm && store.issue != nil }, set: { if !$0 && !ledgerForm { store.issue = nil } })) {
@@ -159,7 +176,7 @@ struct V2CaptureView: View {
     }
     private func consumeQuickRequest() {
         guard let request = quickRequest else { return }
-        guard !store.isOrganizing, !speech.isActive, !isReadingImage, !handwriting, !ledgerForm, !taskForm, !importForm, categoryEntry == nil, !confirmReplacement else {
+        guard !store.isOrganizing, !speech.isActive, !isReadingImage, !handwriting, !ledgerForm, !taskForm, !importForm, readingEntry == nil, importedEntryToRead == nil, categoryEntry == nil, !confirmReplacement else {
             store.message = "已保留最近点击的快捷入口，完成当前输入后打开。"; return
         }
         guard store.newEntry() else { return }
@@ -182,7 +199,7 @@ struct V2CaptureView: View {
                         .font(.body).foregroundStyle(V2Theme.tertiary).padding(.top, 8).padding(.leading, 5)
                         .allowsHitTesting(false)
                 }
-                TextEditor(text: $store.draft).frame(minHeight: 150).scrollContentBackground(.hidden)
+                TextEditor(text: $store.draft).font(.system(size: composerFontSize)).lineSpacing(6).frame(minHeight: 150).scrollContentBackground(.hidden)
                     .focused($editorFocused).accessibilityIdentifier("capture.input")
                     .disabled(store.isOrganizing || speech.isActive)
             }
@@ -350,15 +367,23 @@ struct V2CaptureView: View {
             Text("原始记录").font(.headline)
             if store.state.latestEntries.isEmpty { Text("先留住想法，整理可以稍后再做。").foregroundStyle(V2Theme.secondary) }
             ForEach(store.state.latestEntries) { entry in
-                Button { store.open(entry); editorFocused = false } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(entry.text.isEmpty ? "附件记录" : entry.text).lineLimit(3).foregroundStyle(V2Theme.ink)
-                        Text(entry.recordedAt, style: .date).font(.caption).foregroundStyle(V2Theme.secondary)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                Button { read(entry) } label: {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(V2MarkdownSummary.title(entry.text)).font(.title3.weight(.semibold)).lineLimit(2).foregroundStyle(V2Theme.ink)
+                        Text(entry.recordedAt, format: .dateTime.year().month().day()).font(.subheadline).foregroundStyle(V2Theme.secondary)
+                        let summary = V2MarkdownSummary.preview(entry.text)
+                        if !summary.isEmpty { Text(summary).font(.body).lineLimit(2).foregroundStyle(V2Theme.secondary) }
+                    }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(18)
                         .background(V2Theme.panel, in: RoundedRectangle(cornerRadius: 14))
                 }.buttonStyle(.plain).disabled(store.isOrganizing || speech.isActive)
+                    .accessibilityIdentifier("capture.history.\(entry.id)")
             }
         }
+    }
+    private func read(_ entry: V2CaptureEntry) {
+        guard !store.isOrganizing, !speech.isActive, store.newEntry() else { return }
+        editorFocused = false
+        readingEntry = store.state.latestEntries.first { $0.id == entry.id } ?? entry
     }
     private var ledger: some View {
         V2LedgerList(store: store, onAdd: { ledgerForm = true },
@@ -380,7 +405,7 @@ struct V2CaptureView: View {
                 V2CaptureNoteCard(note: note, source: store.noteSource(receiptID: note.receiptID))
             }
             ForEach(store.state.latestEntries.filter { entry in !store.state.batches.contains { $0.proposal.captureID == entry.id } }) { entry in
-                Button { store.open(entry); section = 0 } label: { Label(entry.text.isEmpty ? "附件待识别" : entry.text, systemImage: "tray").lineLimit(3) }
+                Button { read(entry) } label: { Label(V2MarkdownSummary.title(entry.text), systemImage: "tray").lineLimit(2) }
             }
         }
     }

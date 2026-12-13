@@ -11,6 +11,176 @@ import XCTest
 
 @MainActor
 final class V2TranscriptionTests: XCTestCase {
+    func testOwnedJobCompletesPersistsAndRejectsDuplicateStart() async throws {
+        let root = try directory()
+        let store = V2TranscriptionStore(directory: root)
+        let record = V2TranscriptionRecord(title: "任务", source: .audio, mediaFileName: "fixture.wav",
+            status: .complete, transcript: "原稿")
+        try store.update(record)
+        var executions = 0
+        store.runJob(record.id, kind: .summary) {
+            executions += 1
+            await Task.yield()
+            var changed = try XCTUnwrap(store.record(record.id)); changed.summary = "已完成"
+            try store.update(changed)
+        }
+        store.runJob(record.id, kind: .refinement) { executions += 100 }
+        let task = try XCTUnwrap(store.jobTasks[record.id])
+        XCTAssertEqual(store.jobs[record.id]?.kind, .summary)
+        await task.value
+        XCTAssertEqual(executions, 1)
+        XCTAssertNil(store.jobs[record.id]); XCTAssertNil(store.backgroundTasks[record.id])
+        XCTAssertEqual(try V2TranscriptionStore.readRecords(directory: root).first?.summary, "已完成")
+        XCTAssertEqual(store.record(record.id)?.transcript, "原稿")
+    }
+
+    func testOwnedJobExpirationCancellationDeletionAndStopKeepOriginal() async throws {
+        for mode in ["expire", "cancel", "delete", "stop"] {
+            let store = V2TranscriptionStore(directory: try directory())
+            var record = V2TranscriptionRecord(title: "任务", source: .audio, mediaFileName: "fixture.wav",
+                status: .complete, transcript: "原稿", summary: "旧摘要")
+            record.readableBlocks = [.init(text: "旧整理稿")]
+            try store.update(record)
+            store.runJob(record.id, kind: .refinement) {
+                try await V2TranscriptionProcessor.refine(record, store: store, transform: { _ in
+                    try await Task.sleep(for: .seconds(10)); return "不应写入"
+                })
+            }
+            let task = try XCTUnwrap(store.jobTasks[record.id])
+            await Task.yield()
+            switch mode {
+            case "expire": store.cancelJob(record.id, systemExpired: true)
+            case "delete": try store.delete(record.id)
+            case "stop": store.cancelAllJobs()
+            default: store.cancelJob(record.id)
+            }
+            await task.value
+            XCTAssertNil(store.jobs[record.id]); XCTAssertNil(store.backgroundTasks[record.id])
+            if mode == "delete" { XCTAssertNil(store.record(record.id)) }
+            else {
+                XCTAssertEqual(store.record(record.id)?.transcript, "原稿")
+                XCTAssertEqual(store.record(record.id)?.summary, "旧摘要")
+                XCTAssertEqual(store.record(record.id)?.readableBlocks, record.readableBlocks)
+            }
+            if mode == "expire" { XCTAssertTrue(store.jobIssues[record.id]?.contains("系统已暂停") == true) }
+        }
+    }
+
+    func testOwnedJobFailureCanRetryAndClearSavedError() async throws {
+        let store = V2TranscriptionStore(directory: try directory())
+        let record = V2TranscriptionRecord(title: "任务", source: .audio, mediaFileName: "fixture.wav",
+            status: .complete, transcript: "原稿", summary: "旧摘要")
+        try store.update(record)
+        store.runJob(record.id, kind: .summary) { throw V2TranscriptionProcessingError.noAI }
+        await store.jobTasks[record.id]?.value
+        XCTAssertNotNil(store.record(record.id)?.errorMessage)
+        XCTAssertEqual(store.record(record.id)?.summary, "旧摘要")
+        store.runJob(record.id, kind: .summary) {
+            var current = try XCTUnwrap(store.record(record.id)); current.summary = "重试成功"
+            try store.update(current)
+        }
+        await store.jobTasks[record.id]?.value
+        XCTAssertNil(store.record(record.id)?.errorMessage)
+        XCTAssertNil(store.jobIssues[record.id])
+        XCTAssertEqual(store.record(record.id)?.summary, "重试成功")
+    }
+
+    func testPersonalRecordingRefinementWhenExplicitlySelected() async throws {
+        guard let value = ProcessInfo.processInfo.environment["TOUGH_TRIAL_TRANSCRIPTION_RECORD_ID"],
+              let id = UUID(uuidString: value) else { throw XCTSkip("Requires explicit personal-device record selection") }
+        let store = V2TranscriptionStore()
+        let original = try XCTUnwrap(store.record(id))
+        XCTAssertEqual(original.status, .complete)
+        try await V2TranscriptionProcessor.refine(original, store: store)
+        let saved = try XCTUnwrap(V2TranscriptionStore().record(id))
+        XCTAssertEqual(saved.transcript, original.transcript)
+        XCTAssertEqual(saved.segments, original.segments)
+        XCTAssertEqual(saved.summary, original.summary)
+        XCTAssertFalse(try XCTUnwrap(saved.readableBlocks).isEmpty)
+        XCTAssertEqual(saved.readableBlocks?.map(\.start), V2TranscriptionReading.sourceBlocks(original).map(\.start))
+    }
+
+    func testReadingKeepsOriginalAndExactTimeRangesAcrossReload() async throws {
+        let root = try directory()
+        let store = V2TranscriptionStore(directory: root)
+        var record = V2TranscriptionRecord(title: "测试", source: .audio, mediaFileName: "fixture.wav",
+            provider: .funASR, status: .complete,
+            segments: [.init(start: 300, end: 600, text: "嗯明天十点开会开会")],
+            transcript: "嗯明天十点开会开会", summary: "原摘要")
+        try store.update(record)
+        try await V2TranscriptionProcessor.refine(record, store: store, transform: { prompt in
+            XCTAssertTrue(prompt.contains("不总结"))
+            return "明天十点开会。"
+        })
+        let saved = try XCTUnwrap(V2TranscriptionStore(directory: root).record(record.id))
+        XCTAssertEqual(saved.transcript, record.transcript)
+        XCTAssertEqual(saved.summary, "原摘要")
+        XCTAssertEqual(saved.segments, record.segments)
+        XCTAssertEqual(saved.readableBlocks, [.init(text: "明天十点开会。", start: 300, end: 600)])
+        record = saved
+        record.transcript = "手工修正的原稿"
+        try store.update(record)
+        XCTAssertNil(store.record(record.id)?.readableBlocks)
+    }
+
+    func testReadingFailureAndConcurrentEditDoNotReplacePriorReading() async throws {
+        let store = V2TranscriptionStore(directory: try directory())
+        var record = V2TranscriptionRecord(title: "测试", source: .audio, mediaFileName: "fixture.wav",
+            status: .complete, transcript: "原稿")
+        record.readableBlocks = [.init(text: "之前的整理稿")]
+        try store.update(record)
+        do {
+            try await V2TranscriptionProcessor.refine(record, store: store, transform: { _ in "  " })
+            XCTFail("Empty output must not be saved")
+        } catch { }
+        XCTAssertEqual(store.record(record.id)?.readableBlocks, record.readableBlocks)
+        try await V2TranscriptionProcessor.refine(record, store: store, transform: { _ in
+            var changed = record
+            changed.transcript = "期间修改"
+            try store.update(changed)
+            return "过期结果"
+        })
+        XCTAssertEqual(store.record(record.id)?.transcript, "期间修改")
+        XCTAssertNil(store.record(record.id)?.readableBlocks)
+    }
+
+    func testCancelledReadingAndDeletedRecordAreNotSaved() async throws {
+        let store = V2TranscriptionStore(directory: try directory())
+        let record = V2TranscriptionRecord(title: "测试", source: .audio, mediaFileName: "fixture.wav",
+            status: .complete, transcript: "没有时间信息的原稿")
+        try store.update(record)
+        let task = Task {
+            try await V2TranscriptionProcessor.refine(record, store: store, transform: { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return "不应保存"
+            })
+        }
+        do { try await task.value; XCTFail("Cancellation must throw") } catch is CancellationError { }
+        XCTAssertNil(store.record(record.id)?.readableBlocks)
+        try await V2TranscriptionProcessor.refine(record, store: store, transform: { _ in
+            try store.delete(record.id)
+            return "不应重建已删除记录"
+        })
+        XCTAssertNil(store.record(record.id))
+    }
+
+    func testLegacyReadingDoesNotInventTimestampsAndBoundsParagraphHeight() throws {
+        let record = V2TranscriptionRecord(title: "旧记录", source: .audio, mediaFileName: "fixture.wav",
+            transcript: String(repeating: "没有标点的中文", count: 1_000))
+        let blocks = V2TranscriptionReading.sourceBlocks(record)
+        XCTAssertEqual(blocks.map(\.text).joined(), record.transcript)
+        XCTAssertTrue(blocks.allSatisfy { $0.start == nil && $0.end == nil && $0.text.count <= 3_000 })
+        let paragraphs = V2TranscriptionReading.paragraphs(record.transcript)
+        XCTAssertTrue(paragraphs.allSatisfy { $0.count <= 600 })
+        XCTAssertEqual(paragraphs.joined(), record.transcript)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        legacy.removeValue(forKey: "readableBlocks")
+        let decoded = try JSONDecoder().decode(V2TranscriptionRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(decoded.readableBlocks)
+        XCTAssertEqual(V2TranscriptionReading.time(3_661), "1:01:01")
+        XCTAssertEqual(V2TranscriptionReading.time(.infinity), "--:--")
+    }
+
     private func directory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("transcription-test-\(UUID())")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -275,7 +445,7 @@ final class V2TranscriptionTests: XCTestCase {
             userInfo: [NSLocalizedDescriptionKey: "secret-token /private/media.mov"])
         let system = NSError(domain: AVFoundationErrorDomain, code: -11847,
             userInfo: [NSUnderlyingErrorKey: underlying, NSLocalizedFailureReasonErrorKey: "private-response"])
-        let failure = V2TranscriptionProcessor.failedRecord(record,
+        var failure = V2TranscriptionProcessor.failedRecord(record,
             error: V2TranscriptionStageError(stage: .formatConversion, underlying: system),
             provider: .funASR, cancelled: false)
         XCTAssertEqual(failure.processingStage, .formatConversion, "The actual operation overrides the outer recognition phase")
@@ -287,7 +457,9 @@ final class V2TranscriptionTests: XCTestCase {
         for privateValue in ["private-title", "private-file", "private-transcript", "private-summary", "secret-token", "/private/", "private-response"] {
             XCTAssertFalse(details.contains(privateValue))
         }
-        try store.update(failure)
+        let savedAt = Date(timeIntervalSince1970: 1_792_556_000)
+        failure.updatedAt = savedAt
+        try store.update(failure, at: savedAt)
         let reopened = try XCTUnwrap(V2TranscriptionStore(directory: library).record(record.id))
         XCTAssertEqual(reopened, failure)
     }

@@ -5,6 +5,11 @@ enum V2PlatformStorage {
     static var root: URL {
         #if os(macOS)
         #if DEBUG
+        if V2GitHubFlowUITestFixture.mode != nil,
+           let run = ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TEST_GITHUB_RUN"],
+           !run.isEmpty, run.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("github-flow-" + run, isDirectory: true)
+        }
         let verification = Bundle.main.object(forInfoDictionaryKey: "ToughTrialVerificationDirectory") as? String
         #else
         let verification: String? = nil

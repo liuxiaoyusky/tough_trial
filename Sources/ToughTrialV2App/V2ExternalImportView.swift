@@ -6,6 +6,8 @@ import ToughTrialV2Core
 struct V2ExternalImportView: View {
     @ObservedObject var captureStore: V2CaptureStore
     var onOrganize: () -> Void = {}
+    var onRead: (V2CaptureEntry) -> Void = { _ in }
+    @ScaledMetric(relativeTo: .body) private var previewFontSize = 18.0
     @Environment(\.dismiss) private var dismiss
     @State private var picking = false
     @State private var loading = false
@@ -68,7 +70,7 @@ struct V2ExternalImportView: View {
                                     if value { selected.insert(record.id) } else { selected.remove(record.id) }; saved = []
                                 })) { Text(record.title).lineLimit(3) }
                                 DisclosureGroup("查看原文与提示") {
-                                    Text(record.text).font(.caption).textSelection(.enabled)
+                                    V2MarkdownContent(text: record.text, fontSize: previewFontSize)
                                     ForEach(Array(record.warnings.enumerated()), id: \.offset) { _, warning in
                                         Text(warning).font(.caption).foregroundStyle(.orange)
                                     }
@@ -105,7 +107,7 @@ struct V2ExternalImportView: View {
                         if !saved.isEmpty {
                             Text("已保存 \(saved.count) 条原文，重复导入不会重复创建。")
                                 .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("import.saved")
-                            Button("打开第一条记录") { captureStore.open(saved[0]); dismiss() }.font(.subheadline)
+                            Button("打开第一条记录") { onRead(saved[0]); dismiss() }.font(.subheadline)
                         } else {
                             Text(selected.count > 10 ? "每轮最多整理 10 条；也可先保存全部原文。" : "先保存原文，或交给 AI 整理。账单分类仍需确认。")
                                 .font(.caption).foregroundStyle(.secondary)

@@ -54,7 +54,7 @@ struct V2ScheduleFilesView: View {
                             restoreVersion = version
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(version.source == .restore ? "恢复操作" : "文件变更")
+                                Text(version.id.hasPrefix("initial-merge-") ? "首次合并前的任务" : (version.source == .restore ? "恢复操作" : "文件变更"))
                                 Text(version.createdAt.formatted(date: .abbreviated, time: .shortened))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
@@ -191,6 +191,7 @@ struct V2ScheduleFilesView: View {
 
 extension V2AppStore {
     func refreshAfterScheduleFileChange() {
+        ensureDailyPlansIfNeeded(at: Date(), force: true)
         refreshProjection(at: Date())
         let affected = Set(engine.snapshot.planItems.map(\.id)).union(
             engine.snapshot.scheduleDocumentState?.versions.flatMap { $0.before.planItems.map(\.id) + $0.after.planItems.map(\.id) } ?? []

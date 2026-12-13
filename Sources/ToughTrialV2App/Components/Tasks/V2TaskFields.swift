@@ -13,6 +13,7 @@ struct V2TaskFields: View {
     @Binding var isFocused: Bool
     let isEnabled: Bool
     let identifierPrefix: String
+    var onSubmit: () -> Void = {}
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -24,8 +25,13 @@ struct V2TaskFields: View {
                 .foregroundStyle(V2Theme.tertiary)
                 .padding(.top, 12).allowsHitTesting(false)
             }
+            #if os(macOS)
+            V2TaskDocumentInput(text: $text, selection: $selection, isFocused: $isFocused,
+                                isEnabled: isEnabled, identifier: identifierPrefix + ".document", onSubmit: onSubmit)
+            #else
             V2TaskDocumentInput(text: $text, selection: $selection, isFocused: $isFocused,
                                 isEnabled: isEnabled, identifier: identifierPrefix + ".document")
+            #endif
         }
     }
 }

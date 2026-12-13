@@ -23,6 +23,7 @@ final class V2TaskClassificationUITests: XCTestCase {
         XCTAssertTrue(kindPicker.waitForExistence(timeout: 3))
         kindPicker.tap()
         app.buttons["目标"].tap()
+        XCTAssertTrue(app.buttons["tasks.editor.submit"].isEnabled)
         app.buttons["tasks.editor.submit"].tap()
 
         let summary = app.descendants(matching: .any)["tasks.detail.classification"].firstMatch
@@ -81,7 +82,8 @@ final class V2TaskClassificationUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launch()
-        app.tabBars.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
+        XCTAssertTrue(app.staticTexts["还没有任务"].waitForExistence(timeout: 5))
         return app
     }
 

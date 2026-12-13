@@ -23,6 +23,7 @@ final class V2CaptureStore: ObservableObject {
     let assets: V2CaptureAssetStore
     private var work: Task<Void, Never>?
     private var moduleObservation: AnyCancellable?
+    private var syncObservation: AnyCancellable?
     private var stopGuardID: UUID?
     private var presented = Set<String>()
     private var organizingLedger = false
@@ -36,6 +37,8 @@ final class V2CaptureStore: ObservableObject {
         assets = V2CaptureAssetStore(directory: assetDirectory ?? (testing
             ? FileManager.default.temporaryDirectory.appendingPathComponent("capture-tests-\(UUID().uuidString)")
             : V2PlatformStorage.assets))
+        syncObservation = NotificationCenter.default.publisher(for: .v2CaptureSyncUpdated, object: appStore)
+            .sink { [weak self] _ in self?.refresh() }
         moduleObservation = NotificationCenter.default.publisher(for: .v2ModulesChanged).sink { [weak self] _ in
             guard let self else { return }
             if !V2PluginStore.shared.enabled("capture")
@@ -51,6 +54,15 @@ final class V2CaptureStore: ObservableObject {
         let token = stopGuardID
         Task { @MainActor in if let token { V2PluginStore.shared.removeStopGuard(token) } }
     }
+    #if DEBUG
+    func seedReadingFixture() {
+        guard ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TESTING"] == "1", state.latestEntries.isEmpty else { return }
+        perform {
+            _ = try appStore.engine.saveCapture(text: "# 阅读测试\n\n这是 **加粗** 的正文。\n\n- 第一个项目\n- 第二个项目\n\n> 一段引用\n\n```swift\nlet count = 2\nprint(count)\n```\n\n| 项目 | 数量 |\n| --- | --- |\n| 记录 | 2 |", newSourceID: "reading-markdown")
+            _ = try appStore.engine.saveCapture(text: "纯文本记录\n\n没有格式也可以轻松阅读。", newSourceID: "reading-plain")
+        }
+    }
+    #endif
     #if DEBUG && os(iOS)
     func seedFinanceAttachmentFixture() {
         guard ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TESTING"] == "1", state.finance?.plans.isEmpty != false else { return }
@@ -123,6 +135,21 @@ final class V2CaptureStore: ObservableObject {
             if let entry, beforeID != entry.id || beforeRevision != entry.revision { trace(.sourceSaved, source: entry, traceID: entry.id) }
         }
         return entry
+    }
+    @discardableResult
+    func saveEditedEntry(_ source: V2CaptureEntry, text: String) -> V2CaptureEntry? {
+        var saved: V2CaptureEntry?
+        perform {
+            let entry = try appStore.engine.saveCapture(text: text, id: source.id,
+                expectedRevision: source.revision, mediaBlocks: source.blocks.filter { $0.kind != .text })
+            saved = entry
+            if editingID == entry.id {
+                draft = text; editingRevision = entry.revision
+                mediaBlocks = entry.blocks.filter { $0.kind != .text }
+            }
+            if entry.revision != source.revision { trace(.sourceSaved, source: entry, traceID: entry.id) }
+        }
+        return saved
     }
     @discardableResult
     func newEntry() -> Bool {

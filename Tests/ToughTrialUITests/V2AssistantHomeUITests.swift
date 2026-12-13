@@ -50,8 +50,10 @@ final class V2AssistantHomeUITests: XCTestCase {
         app.swipeUp()
         XCTAssertFalse(save.isEnabled)
         app.buttons["ai.settings.testConnection"].tap()
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
-        XCTAssertTrue(save.isEnabled)
+        let result = app.staticTexts["ai.settings.testResult"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(result.label.contains("连接成功"))
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         save.tap()
         XCTAssertTrue(app.navigationBars["AI 服务"].waitForNonExistence(timeout: 5), app.debugDescription)
     }
@@ -75,6 +77,7 @@ final class V2AssistantHomeUITests: XCTestCase {
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         if fail { app.launchEnvironment["TOUGH_TRIAL_UI_CONNECTION_FAILURE"] = "1" }
         app.launch()
+        app.buttons["root.tab.assistant"].tap()
         app.buttons["assistant.model.selection"].tap()
         app.buttons["配置服务与密钥"].tap()
         app.buttons["ai.settings.provider"].tap()

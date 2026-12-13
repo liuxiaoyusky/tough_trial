@@ -12,7 +12,17 @@ struct V2PluginsView: View {
     @State private var issue: String?
 
     var body: some View {
+        if V2ReleaseScope.isAppStore {
+            Text("当前版本提供任务、计时和日程同步。")
+                .padding().navigationTitle("功能设置")
+        } else {
         List {
+            #if DEBUG
+            Section("关于") {
+                LabeledContent("构建", value: "开发版 · \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "")")
+                Text("完整功能 · 本机开发构建").font(.subheadline).foregroundStyle(.secondary)
+            }
+            #endif
             Section("功能开关") {
                 Text("停用后会阻止新的操作并停止在途处理，已有数据保留。")
                     .font(.subheadline).foregroundStyle(.secondary)
@@ -159,6 +169,7 @@ struct V2PluginsView: View {
                 uninstallID = nil
             }
             Button("取消", role: .cancel) { uninstallID = nil }
+        }
         }
     }
 }

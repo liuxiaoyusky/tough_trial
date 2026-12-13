@@ -14,6 +14,9 @@ struct V2MorePluginsView: View {
 
     var body: some View {
         NavigationStack {
+            if V2ReleaseScope.isAppStore {
+                V2StoreMoreView(store: appStore)
+            } else {
             List {
                 Section {
                     NavigationLink {
@@ -25,7 +28,7 @@ struct V2MorePluginsView: View {
                 }
                 .listRowBackground(V2Theme.ColorRole.surfaceRaised)
 
-                Section("已启用") {
+                Section("更多功能") {
                     if hiddenModules.isEmpty {
                         Text("所有可用模块都已经放到底栏。")
                             .foregroundStyle(V2Theme.secondary)
@@ -40,7 +43,7 @@ struct V2MorePluginsView: View {
                                         .frame(width: 28)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.title).foregroundStyle(V2Theme.ink)
-                                        Text("点按打开，不会自动加入底栏")
+                                        Text(item.isInDevelopment ? "开发中 · 可使用，体验仍在完善" : "点按打开，不会自动加入底栏")
                                             .font(.caption).foregroundStyle(V2Theme.secondary)
                                     }
                                     Spacer()
@@ -81,8 +84,42 @@ struct V2MorePluginsView: View {
             .background(V2Theme.page)
             .foregroundStyle(V2Theme.ink)
             .tint(V2Theme.blue)
-            .navigationTitle("更多插件")
+            .navigationTitle("更多")
+            }
         }
+    }
+}
+
+private struct V2StoreMoreView: View {
+    @ObservedObject var store: V2AppStore
+    @State private var showFiles = false
+    @State private var showGitHub = false
+
+    var body: some View {
+        List {
+            Section("数据与同步") {
+                Button("日程文件") { showFiles = true }
+                    .accessibilityIdentifier("store.more.files")
+                Button("GitHub 同步") { showGitHub = true }
+                    .accessibilityIdentifier("store.more.github")
+            }
+            Section("关于") {
+                LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
+                Text("Tough Trial · dio")
+                Link("隐私政策", destination: URL(string: "https://github.com/liuxiaoyusky/tough_trial/blob/main/docs/store/privacy.md")!)
+                    .accessibilityIdentifier("store.more.privacy")
+                Link("联系支持", destination: URL(string: "mailto:sky.liu.xiji@gmail.com")!)
+                    .accessibilityIdentifier("store.more.support")
+                Link("源码与 Apache 2.0 许可证", destination: URL(string: "https://github.com/liuxiaoyusky/tough_trial")!)
+            }
+        }
+        .v2GroupedList()
+        .scrollContentBackground(.hidden)
+        .background(V2Theme.page)
+        .foregroundStyle(V2Theme.ink)
+        .navigationTitle("更多")
+        .v2Sheet(isPresented: $showFiles) { NavigationStack { V2ScheduleFilesView(store: store) } }
+        .v2Sheet(isPresented: $showGitHub) { NavigationStack { V2ScheduleGitHubView(store: store) } }
     }
 }
 
@@ -145,7 +182,7 @@ private struct V2EditBottomNavigationView: View {
             } header: {
                 Text("可添加")
             } footer: {
-                Text("底栏保留 2–5 个入口，且必须包含「更多插件」。满 5 个时先移除一个，再添加。")
+                Text("底栏保留 2–5 个入口，且必须包含「更多」。满 5 个时先移除一个，再添加。")
                     .foregroundStyle(V2Theme.secondary)
                     .accessibilityIdentifier("navigation.constraints")
             }

@@ -2,6 +2,176 @@ import XCTest
 
 @MainActor
 final class V2TodayQueueUITests: XCTestCase {
+    func testSetPlanTimeDirectlyFromTodaySaveCancelAndClear() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.buttons["root.tab.today"].tap()
+        app.buttons["today.quickAdd"].tap()
+        let field = app.textViews["today.quickAdd.document"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap(); field.typeText("直接安排时间")
+        app.buttons["today.quickAdd.submit"].tap()
+        let edit = app.buttons["today.time.直接安排时间"]
+        reveal(edit, app)
+        XCTAssertTrue(edit.isHittable, "Entry is visible without selecting or opening task details")
+        XCTAssertGreaterThanOrEqual(edit.frame.height, 44)
+        edit.tap()
+        XCTAssertTrue(app.datePickers["today.reminders.time"].waitForExistence(timeout: 5))
+        app.buttons["today.reminders.cancel"].tap()
+        let time = app.staticTexts["today.timeline.time.直接安排时间"]
+        XCTAssertEqual(time.label, "今天")
+        edit.tap()
+        let picker = app.datePickers["today.reminders.time"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let wheels = picker.pickerWheels
+        XCTAssertEqual(wheels.count, 2)
+        let hour = wheels.element(boundBy: 0)
+        let target = String(describing: hour.value!).contains("时") ? "10时" : "10"
+        hour.adjust(toPickerWheelValue: target)
+        let save = app.buttons["today.reminders.save"]
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(time.label, "今天")
+        let saved = time.label
+        edit.tap()
+        app.buttons["today.reminders.cancel"].tap()
+        XCTAssertEqual(time.label, saved)
+        edit.tap()
+        app.buttons["today.reminders.clear"].tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertEqual(time.label, "今天")
+        capture(app, "today-direct-plan-time")
+        app.terminate()
+    }
+
+    func testTodayChronologicalOrderSurvivesCompletionAndRestore() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.buttons["root.tab.today"].tap()
+        for name in ["排序无时间", "18:00 排序晚间", "09:00 排序早间"] {
+            app.buttons["today.quickAdd"].tap()
+            let field = app.textViews["today.quickAdd.document"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap(); field.typeText(name)
+            app.buttons["today.quickAdd.submit"].tap()
+        }
+        let early = app.buttons["today.plan.09:00 排序早间"]
+        let late = app.buttons["today.plan.18:00 排序晚间"]
+        let untimed = app.buttons["today.plan.排序无时间"]
+        reveal(early, app)
+        XCTAssertLessThan(early.frame.minY, late.frame.minY)
+        XCTAssertLessThan(late.frame.minY, untimed.frame.minY)
+        early.tap()
+        let complete = app.buttons["today.complete.09:00 排序早间"]
+        reveal(complete, app); complete.tap()
+        XCTAssertEqual(early.value as? String, "已完成")
+        XCTAssertLessThan(early.frame.minY, late.frame.minY)
+        reveal(early, app); early.tap()
+        let restore = app.buttons["today.restore.09:00 排序早间"]
+        reveal(restore, app); restore.tap()
+        XCTAssertEqual(early.value as? String, "未完成")
+        XCTAssertLessThan(early.frame.minY, late.frame.minY)
+        XCTAssertLessThan(late.frame.minY, untimed.frame.minY)
+        capture(app, "today-chronological-order")
+        app.terminate()
+    }
+
+    func testTodayHeaderSyncOptionsAndCancel() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.terminate(); app.launch()
+        app.buttons["root.tab.today"].tap()
+        let sync = app.buttons["sync.status.open"]
+        XCTAssertTrue(sync.isHittable); sync.tap()
+        XCTAssertTrue(app.scrollViews["sync.status.content"].waitForExistence(timeout: 5))
+        app.buttons["sync.status.close"].tap()
+        app.buttons["today.options"].tap()
+        app.buttons["today.reminders.open"].tap()
+        XCTAssertTrue(app.staticTexts["today.reminders.empty"].waitForExistence(timeout: 5))
+        app.buttons["today.reminders.close"].tap()
+        app.buttons["today.quickAdd"].tap()
+        XCTAssertTrue(app.textViews["today.quickAdd.document"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["today.quickAdd.submit"].isEnabled)
+        app.buttons["today.quickAdd.cancel"].tap()
+        XCTAssertTrue(app.buttons["today.emptyZen.chooseTask"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(app.staticTexts["today.heading"].frame.minY, sync.frame.maxY)
+        capture(app, "today-header-empty-native")
+        app.terminate()
+    }
+
+    func testNarrowTodayActionsStayReadableAndDoNotJump() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
+        app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.terminate(); app.launch()
+        app.buttons["root.tab.today"].tap()
+        for name in ["布局跑步", "布局阅读"] {
+            app.buttons["today.quickAdd"].tap()
+            let field = app.textViews["today.quickAdd.document"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap(); field.typeText(name)
+            app.buttons["today.quickAdd.submit"].tap()
+        }
+        start("布局跑步", app)
+        let scroll = app.scrollViews["today.scroll"]
+        scroll.swipeDown(); scroll.swipeDown()
+        let heading = app.staticTexts["today.heading"]
+        XCTAssertTrue(heading.isHittable)
+        let initialY = heading.frame.minY
+        app.buttons["today.plan.布局阅读"].tap()
+        capture(app, "today-narrow-selected-actions")
+        XCTAssertEqual(heading.frame.minY, initialY, accuracy: 2, "普通选中不能强制居中滚动")
+        XCTAssertGreaterThanOrEqual(heading.frame.minY, app.buttons["sync.status.open"].frame.maxY)
+        for id in ["today.details.布局阅读", "today.start.布局阅读", "today.zen.布局阅读", "today.complete.布局阅读"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertLessThanOrEqual(button.frame.height, 56, "文字应横排，不得被压成竖排")
+            XCTAssertGreaterThanOrEqual(button.frame.width, 100)
+        }
+        app.buttons["today.details.布局阅读"].tap()
+        XCTAssertTrue(app.buttons["tasks.detail.title"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["tasks.detail.title"].label, "布局阅读")
+        app.buttons["tasks.detail.close"].tap()
+        app.buttons["root.tab.today"].tap()
+        start("布局阅读", app)
+        XCTAssertFalse(app.buttons["today.plan.布局阅读"].exists)
+        XCTAssertTrue(app.buttons["today.plan.布局跑步"].exists)
+        let pause = app.buttons["today.focus.pause"]
+        reveal(pause, app); pause.tap()
+        let reading = app.buttons["today.plan.布局阅读"]
+        reveal(reading, app); reading.tap()
+        let zen = app.buttons["today.zen.布局阅读"]
+        reveal(zen, app); zen.tap()
+        XCTAssertTrue(app.staticTexts["zen.title"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["zen.title"].label, "布局阅读")
+        app.buttons["zen.finish"].tap()
+        XCTAssertTrue(app.buttons["today.quickAdd"].waitForExistence(timeout: 5))
+        reveal(reading, app); reading.tap()
+        let complete = app.buttons["today.complete.布局阅读"]
+        reveal(complete, app); complete.tap()
+        XCTAssertEqual(reading.value as? String, "已完成")
+        reading.tap()
+        let restore = app.buttons["today.restore.布局阅读"]
+        reveal(restore, app); restore.tap()
+        XCTAssertEqual(reading.value as? String, "未完成")
+        XCTAssertFalse(app.buttons["today.focus.pause"].exists)
+        app.terminate()
+    }
+
     func testTodayScrollsHeroAndKeepsQuietCompletedTimeline() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -86,15 +256,17 @@ final class V2TodayQueueUITests: XCTestCase {
         }
         start("整理素材", app)
         start("页面评审", app)
-        XCTAssertTrue(app.buttons["today.queue.整理素材"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["today.plan.整理素材"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["today.queue.整理素材"].exists)
         XCTAssertFalse(app.buttons["today.plan.页面评审"].exists)
         reveal(app.buttons["today.focus.pause"], app)
         capture(app, "today-native")
         app.buttons["today.focus.pause"].tap()
         XCTAssertTrue(app.buttons["today.plan.页面评审"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["today.queue.整理素材"].exists)
-        XCTAssertTrue(app.buttons["today.focus.complete"].exists)
+        XCTAssertFalse(app.buttons["today.focus.complete"].exists, "暂停不能自动启动旧任务")
         capture(app, "today-paused-native")
+        start("整理素材", app)
         reveal(app.buttons["today.focus.complete"], app)
         app.buttons["today.focus.complete"].tap()
         let done = app.buttons["today.plan.整理素材"]
@@ -259,7 +431,7 @@ final class V2TodayQueueUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["tasks.detail.status"].label, "已完成")
         app.buttons["tasks.detail.complete"].tap()
         XCTAssertEqual(app.staticTexts["tasks.detail.status"].label, "未开始")
-        app.buttons["tasks.detail.undo"].tap()
+        app.buttons["tasks.detail.complete"].tap()
         XCTAssertEqual(app.staticTexts["tasks.detail.status"].label, "已完成")
         app.buttons["tasks.detail.close"].tap()
         XCTAssertEqual(leaf.value as? String, "已完成")
@@ -285,21 +457,23 @@ final class V2TodayQueueUITests: XCTestCase {
         app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
+        XCTAssertTrue(app.buttons["root.tab.exploration"].exists)
         app.buttons["root.tab.morePlugins"].tap()
-        XCTAssertTrue(app.navigationBars["更多插件"].exists)
+        XCTAssertTrue(app.navigationBars["更多"].exists)
         app.buttons["morePlugins.editNavigation"].tap()
         XCTAssertTrue(app.navigationBars["编辑底部导航"].exists)
+        revealList(app.buttons["navigation.remove.exploration"], app)
+        app.buttons["navigation.remove.exploration"].tap()
         revealList(app.buttons["navigation.add.recall"], app)
-        XCTAssertFalse(app.buttons["navigation.add.recall"].isEnabled)
+        XCTAssertTrue(app.buttons["navigation.add.recall"].isEnabled)
         revealList(app.buttons["navigation.remove.assistant"], app)
         app.buttons["navigation.remove.assistant"].tap()
-        app.buttons["navigation.remove.capture"].tap()
         revealList(app.buttons["navigation.add.transcription"], app)
         app.buttons["navigation.add.transcription"].tap()
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'root.tab.'")).count, 4)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'root.tab.'")).count, 5)
         XCTAssertTrue(app.buttons["root.tab.transcription"].exists)
         XCTAssertFalse(app.buttons["root.tab.capture"].exists)
-        capture(app, "navigation-editor-four-tabs-native")
+        capture(app, "navigation-editor-five-tabs-native")
         app.navigationBars["编辑底部导航"].buttons.firstMatch.tap()
         let taskTab = app.buttons["root.tab.tasks"]
         let moreTab = app.buttons["root.tab.morePlugins"]
@@ -307,7 +481,7 @@ final class V2TodayQueueUITests: XCTestCase {
         moreTab.press(forDuration: 1, thenDragTo: taskTab)
         XCTAssertLessThan(app.buttons["root.tab.transcription"].frame.midX, moreTab.frame.midX)
         XCTAssertLessThan(moreTab.frame.midX, taskTab.frame.midX)
-        capture(app, "more-plugins-paper-four-tabs-native")
+        capture(app, "more-plugins-paper-five-tabs-native")
         app.buttons["morePlugins.open.ownProfile"].tap()
         XCTAssertTrue(app.buttons["profile.showQR"].waitForExistence(timeout: 5))
         app.navigationBars["我的资料"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
@@ -321,8 +495,10 @@ final class V2TodayQueueUITests: XCTestCase {
         revealList(app.buttons["morePlugins.editNavigation"], app)
         app.buttons["morePlugins.editNavigation"].tap()
         app.buttons["navigation.remove.tasks"].tap()
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'root.tab.'")).count, 3)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'root.tab.'")).count, 4)
         app.buttons["navigation.remove.transcription"].tap()
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'root.tab.'")).count, 3)
+        app.buttons["navigation.remove.recall"].tap()
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'root.tab.'")).count, 2)
         XCTAssertFalse(app.buttons["navigation.remove.today"].isEnabled)
         XCTAssertFalse(app.buttons["navigation.remove.morePlugins"].exists)

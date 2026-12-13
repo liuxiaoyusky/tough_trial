@@ -259,6 +259,9 @@ struct V2AIProviderSettings: Equatable {
         }
 
         let host = url.host?.lowercased() ?? ""
+        if host.hasSuffix(".openai.azure.com") {
+            return "Azure OpenAI"
+        }
         if host.contains("openai") {
             return "OpenAI"
         }

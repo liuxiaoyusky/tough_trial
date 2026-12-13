@@ -189,7 +189,10 @@ extension V2AssistantStore {
                        let receipt = turn.toolResults.last {
                         nativeResults.append(.init(callID: id, content: String((receipt.observation ?? receipt.summary).prefix(8_000))))
                     }
-                    if case .schedule = action {
+                    let isNativeSchedule: Bool
+                    if case .toolCall(let call) = action { isNativeSchedule = call.toolID == "core.tasks.schedule" }
+                    else { isNativeSchedule = false }
+                    if action.isScheduleAction || isNativeSchedule {
                         if result.continueAfterTool, let card = turn.schedule, card.status == .applied,
                            let receipt = dependencies.scheduleReceipt(card.requestID) {
                             turn.observations.append(.init(sourceID: receipt.id, tool: .schedule,
@@ -198,6 +201,11 @@ extension V2AssistantStore {
                             finishScheduleTurn(&turn)
                             return
                         }
+                    }
+                    if case .toolCall(let call) = action, [V2AlarmTools.manageID, V2ClockAlarmTools.createID].contains(call.toolID),
+                       let alarmResult = turn.toolResults.last, alarmResult.state == .applied, !result.continueAfterTool {
+                        finishTurn(&turn, text: alarmResult.summary, at: now())
+                        return
                     }
                     if let toolResult = turn.toolResults.last,
                        [.pendingConfirmation, .needsInformation, .blocked, .conflict, .failed, .cancelled]
@@ -254,7 +262,7 @@ extension V2AssistantStore {
             guard let safeQuery = V2AgentSafeSearchQuery(query) else {
                 throw V2AgentClientError.invalidOutput("搜索词不符合安全约束")
             }
-            let results = try await dependencies.webSearch(query, 8)
+            let results = try await dependencies.webSearch(safeQuery.value, 8)
             try V2PluginStore.shared.validate(toolTicket)
             try Task.checkCancellation()
                 try V2PluginStore.shared.validate(turn.moduleTicket)
@@ -658,5 +666,12 @@ extension V2AssistantStore {
         case 500..<600: .unavailable
         default: .unknown
         }
+    }
+}
+
+private extension V2AgentAction {
+    var isScheduleAction: Bool {
+        if case .schedule = self { return true }
+        return false
     }
 }

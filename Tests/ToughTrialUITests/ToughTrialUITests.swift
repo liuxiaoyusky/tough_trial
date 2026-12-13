@@ -44,7 +44,7 @@ final class ToughTrialUITests: XCTestCase {
     @MainActor
     func testAssistantCanConnectAndManageSiliconFlowModels() {
         let app = launchApp()
-        app.tabBars.firstMatch.buttons["助手"].tap()
+        app.buttons["root.tab.assistant"].tap()
         app.buttons["assistant.more"].tap()
         app.buttons["assistant.settings"].tap()
         XCTAssertTrue(app.navigationBars["AI 服务"].waitForExistence(timeout: 3))
@@ -95,6 +95,14 @@ final class ToughTrialUITests: XCTestCase {
         testAndSaveAIConfiguration(in: app)
         XCTAssertTrue(app.buttons["assistant.sessions"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["assistant.more"].exists)
+        app.buttons["assistant.more"].tap()
+        app.buttons["assistant.settings"].tap()
+        XCTAssertTrue(app.staticTexts["ai.settings.connected"].waitForExistence(timeout: 5))
+        for _ in 0..<3 where !manageModels.isHittable { app.swipeUp() }
+        XCTAssertTrue(currentModel.label.contains("Qwen/Qwen3-32B"))
+        manageModels.tap()
+        XCTAssertTrue(hiddenModelToggle.waitForExistence(timeout: 3))
+        XCTAssertEqual(hiddenModelToggle.value as? String, "0")
     }
 
     @MainActor
@@ -516,10 +524,21 @@ final class ToughTrialUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["zen.title"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["zen.title"].label, "自由专注")
         keepScreenshot(of: app, name: "remediation-zen-unlinked")
+        let timer = app.staticTexts["zen.timer"]
+        XCTAssertTrue(timer.waitForExistence(timeout: 5))
+        func assertAdvances() {
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", timer.label), object: timer)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 4), .completed)
+        }
+        assertAdvances()
         app.buttons["zen.toggle"].tap()
         XCTAssertEqual(app.staticTexts["zen.status"].label, "暂停中")
+        let frozen = timer.label
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertEqual(timer.label, frozen)
         app.buttons["zen.toggle"].tap()
         XCTAssertEqual(app.staticTexts["zen.status"].label, "Zen")
+        assertAdvances()
 
         app.buttons["zen.close"].tap()
         XCTAssertTrue(app.buttons["today.focus.zen"].waitForExistence(timeout: 5))
