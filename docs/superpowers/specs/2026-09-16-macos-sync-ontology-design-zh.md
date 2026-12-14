@@ -4,6 +4,18 @@
 状态：用户已于 2026-09-16 确认，进入分阶段实施；完成度以 Roadmap 与验收记录为准。
 范围：原生 Mac App、与 iPhone 的内容同步，以及帮助后续 AI 理解业务和定位故障的 Ontology。
 
+## 多年数据下的交互验收（2026-12-14）
+
+Mac 与 iPhone 都保留原有任务操作、草稿、同步和回执语义。仅同步状态或待办队列改变时，相关提示仍须及时更新，未变化的任务列表无需重算。界面允许复用已提交的展示数据，操作仍须依据当前记录验证。跨日按设备与各规则时区分别更新，不能因缓存遗漏当天计划、执行或他端修改。
+
+打开应用时先显示读取进度，在后台读取主快照并准备当天索引。读完前不显示可编辑的空工作区。关闭窗口或取消打开时，不再发布该次结果。读取失败仍保留原文件和既有保护提示。iPhone 在读取期间收到的快捷入口或文件链接，等工作区就绪后按原有权限与路由处理一次。
+
+Mac 任务列表搜索继续按本地语言规则匹配标题和正文。搜索期间可以继续输入、清空或切换视图。只展示当前关键词与当前任务数据对应的结果，不把上一次的结果或“没有匹配的任务”当作搜索中的反馈。清空关键词直接恢复当前筛选。分别核对输入响应、结果到达时间和任务改变后的刷新。
+
+在 Mac 的任务列表和今天之间切换，可保留已经打开且未输入搜索词的列表。首次进入今天不预载任务页。切走后任务正文编辑器卸载，搜索框释放焦点，隐藏页面不接受输入。返回时保留选择、草稿、排序和筛选，及时反映在今天完成或撤销的结果。筛选控件返回后第一次点按就要生效。进入其他页面或停用任务时释放列表。
+
+以隔离样本验证长期积累的任务、计划和执行历史。分别报告核心命令、保存、呈现与实际交互证据。普通操作以 95% 在 100 毫秒内有界面反馈为目标，另查重启、长时运行、内存变化和数据完整性。模拟器、原生窗口与个人设备分别记录。
+
 ## 1. 结论与边界
 
 建议采用 **原生 SwiftUI Mac 客户端 + 共享 Swift 核心 + 独立同步协议 + 可验证的业务代码知识图谱**。
@@ -47,6 +59,7 @@ Ontology 的目标是让 AI 回答：
 - 右侧详情：选择任务即可连续编辑。第一段是标题，回车后的内容是正文；不要求切换标题/备注字段。窄窗口时详情进入单独页面，返回后保留选择和滚动位置。
 - 沿用应用的色彩、字体层级与卡片风格，并适配桌面的鼠标、键盘和窗口尺寸。
 - 支持新建、查找、撤销等键盘操作；现有任务编辑在输入组合完成、短暂停顿后提交本地，明显显示保存失败。新任务空白草稿不创建正式任务，关闭或取消时保留/丢弃草稿的行为需一致。
+- 在详情中调整排期或任务关系后，操作区按需滚动，让反馈和撤销按钮完整可见。仅移动操作区，保留正文编辑位置和列表位置。撤销按钮点击区域至少 44 × 44 点。
 - 自动保存不能覆盖正在输入的草稿：保存携带编辑基准版本；远端更新先保留，存在冲突时显示可比较的两个版本。
 - 同步状态尽量安静，只有未同步、失败或冲突需要提示。无网络仍可正常使用。
 
@@ -209,15 +222,16 @@ iOS / macOS 分别生成对应构建索引，合并时保留平台条件。发�
   → V2TasksView.swift 中 beginEditing()
   → V2TaskEditor + V2TaskDocumentContent.split(_:)
   → V2AppStore.editTask(_:title:note:classification:at:)
-  → V2Engine.updateTaskClassification(id:title:note:classification:expectedTask:at:)
-  → V2Engine.commit(modules:commandID:_:)
-  → V2Engine.save(_:prepared:)
+  → V2Engine.updateTaskDocument(id:title:note:classification:expectedTask:at:)
+  → V2Engine.commitEdits(modules:commandID:_:)
+  → V2Engine.saveAndPublish(_:tasksOrPlansChanged:prepared:edits:)
+  → V2Engine.save(_:prepared:edits:)
   → V2JSONSnapshotStore.commit(_:replacing:expected:)
   → V2JSONSnapshotStore.publish(_:replacing:current:)
   → 返回成功后 refreshProjection(at:) 更新页面
 ```
 
-`commit` 当前先保存 next 快照，再替换内存 snapshot；此链路不是通过 `persist()` 完成落盘。`editTask` 存在另一重载，图谱必须辨认签名，不可只凭函数短名匹配。
+`commitEdits` 先保存本次快照，写入成功后才替换内存状态。详情编辑不经过 `persist()`。`editTask` 存在另一重载，图谱必须辨认签名。
 
 业务映射示意（提案格式，不代表索引工具已实现）：
 
@@ -234,8 +248,8 @@ invariants:
 bindings:
   - path: Sources/ToughTrialV2App/V2AppStoreTaskEditing.swift
     symbol: "V2AppStore.editTask(_:title:note:classification:at:)"
-  - path: Sources/ToughTrialV2Core/V2TaskClassification.swift
-    symbol: "V2Engine.updateTaskClassification(id:title:note:classification:expectedTask:at:)"
+  - path: Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift
+    symbol: "V2Engine.updateTaskDocument(id:title:note:classification:expectedTask:at:)"
 verification_sources:
   - Tests/ToughTrialV2AppTests/V2TaskClassificationPersistenceTests.swift
   - Tests/ToughTrialUITests/V2TaskDocumentUITests.swift
