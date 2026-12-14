@@ -491,6 +491,8 @@ final class V2TodayQueueUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(back.frame.minY, syncStatus.frame.maxY)
         back.tap()
         XCTAssertTrue(app.navigationBars["更多"].waitForExistence(timeout: 5))
+        // The list can return to the bottom with its first row unloaded.
+        app.swipeDown(velocity: .fast)
         revealList(app.buttons["morePlugins.editNavigation"], app)
         app.buttons["morePlugins.editNavigation"].tap()
         app.buttons["navigation.remove.tasks"].tap()
@@ -537,11 +539,16 @@ final class V2TodayQueueUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
         app.launch()
-        for (id, name) in [("assistant", "assistant-native"), ("capture", "capture-native"), ("morePlugins", "more-plugins-native")] {
-            app.buttons["root.tab.\(id)"].tap()
-            capture(app, name)
-        }
+        app.buttons["root.tab.assistant"].tap()
+        capture(app, "assistant-native")
+        openCaptureFromMore(app)
+        capture(app, "capture-native")
+        app.navigationBars["随手记"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        XCTAssertTrue(app.segmentedControls["capture.sections"].waitForNonExistence(timeout: 5))
+        capture(app, "more-plugins-native")
         app.buttons["morePlugins.open.recall"].tap()
+        XCTAssertTrue(app.buttons["recall.mode.text"].waitForExistence(timeout: 5))
         capture(app, "recall-native")
         app.terminate(); app.launch()
         app.buttons["root.tab.morePlugins"].tap()
@@ -579,10 +586,16 @@ final class V2TodayQueueUITests: XCTestCase {
             app.buttons["today.quickAdd.submit"].tap()
             start(name, app)
         }
-        let queued = app.buttons["today.queue.甲任务"]
-        reveal(queued, app); queued.tap()
-        XCTAssertTrue(app.buttons["today.queue.乙任务"].waitForExistence(timeout: 5))
+        let pausedA = app.buttons["today.plan.甲任务"]
+        reveal(pausedA, app)
+        XCTAssertEqual(pausedA.value as? String, "未完成")
         XCTAssertFalse(app.buttons["today.queue.甲任务"].exists)
+        start("甲任务", app)
+        let pausedB = app.buttons["today.plan.乙任务"]
+        reveal(pausedB, app)
+        XCTAssertEqual(pausedB.value as? String, "未完成")
+        XCTAssertFalse(pausedA.exists)
+        XCTAssertFalse(app.buttons["today.queue.乙任务"].exists)
         reveal(app.buttons["today.focus.zen"], app)
         app.buttons["today.focus.zen"].tap()
         XCTAssertTrue(app.buttons["zen.close"].waitForExistence(timeout: 5))
@@ -594,11 +607,23 @@ final class V2TodayQueueUITests: XCTestCase {
         reveal(done, app)
         XCTAssertEqual(done.value as? String, "已完成")
         XCTAssertFalse(app.buttons["today.restore.甲任务"].exists)
-        app.buttons["root.tab.capture"].tap()
+        XCTAssertFalse(app.buttons["today.focus.complete"].exists)
+        reveal(pausedB, app)
+        XCTAssertEqual(pausedB.value as? String, "未完成")
+        openCaptureFromMore(app)
         app.segmentedControls["capture.sections"].buttons["记账"].tap()
         let finance = app.buttons["finance.open"]
         XCTAssertTrue(finance.waitForExistence(timeout: 5)); finance.tap()
+        XCTAssertTrue(app.buttons["finance.add"].waitForExistence(timeout: 5))
         capture(app, "finance-native")
+    }
+
+    private func openCaptureFromMore(_ app: XCUIApplication) {
+        app.buttons["root.tab.morePlugins"].tap()
+        let capture = app.buttons["morePlugins.open.capture"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 5))
+        capture.tap()
+        XCTAssertTrue(app.segmentedControls["capture.sections"].waitForExistence(timeout: 5))
     }
 
     private func revealList(_ element: XCUIElement, _ app: XCUIApplication) {
