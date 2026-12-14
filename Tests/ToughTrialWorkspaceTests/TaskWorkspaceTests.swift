@@ -340,3 +340,30 @@ final class TaskWorkspaceTests: XCTestCase {
     }
 
 }
+
+extension TaskWorkspaceTests {
+    func testOrdinaryDocumentSavePreservesFocusAndExplicitSaveIsAtomicAndUndoable() throws {
+        let workspace = try V2TaskWorkspace(directory: directory)
+        let task = try workspace.engine.createTask(title: "初稿")
+        _ = try workspace.engine.updateTaskFocus(id: task.id, energyLevel: .deep, firstStep: "画入口")
+        workspace.refresh()
+        XCTAssertTrue(workspace.select(task.id))
+        let original = try XCTUnwrap(workspace.displayedTask(id: task.id))
+        XCTAssertTrue(workspace.save())
+        XCTAssertEqual(workspace.displayedTask(id: task.id)?.updatedAt, original.updatedAt)
+        workspace.updateText("保存后的标题\n补充正文")
+        XCTAssertTrue(workspace.save())
+        XCTAssertEqual(workspace.displayedTask(id: task.id)?.energyLevel, .deep)
+        XCTAssertEqual(workspace.displayedTask(id: task.id)?.firstStep, "画入口")
+        workspace.updateText("显式修改标题\n继续")
+        XCTAssertTrue(workspace.saveTaskFocus(.init(energyLevel: .light, firstStep: " \n ")))
+        XCTAssertEqual(workspace.displayedTask(id: task.id)?.title, "显式修改标题")
+        XCTAssertEqual(workspace.displayedTask(id: task.id)?.energyLevel, .light)
+        XCTAssertNil(workspace.displayedTask(id: task.id)?.firstStep)
+        workspace.undoLastSave()
+        XCTAssertEqual(workspace.displayedTask(id: task.id)?.title, "保存后的标题")
+        XCTAssertEqual(workspace.displayedTask(id: task.id)?.energyLevel, .deep)
+        let restarted = try V2TaskWorkspace(directory: directory)
+        XCTAssertEqual(restarted.displayedTask(id: task.id)?.firstStep, "画入口")
+    }
+}

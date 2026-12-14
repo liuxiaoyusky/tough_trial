@@ -65,6 +65,26 @@ public struct V2ScheduleConflict: Codable, Equatable, Identifiable, Sendable {
         "\(objectType.rawValue):\(objectID):\(field)"
     }
 
+    public var focusFieldDisplayName: String? {
+        guard objectType == .task else { return nil }
+        switch field {
+        case "energyLevel": return "精力档"
+        case "firstStep": return "最小第一步"
+        default: return nil
+        }
+    }
+
+    public func focusFieldDisplayValue(_ value: V2SchedulePrimitive) -> String? {
+        guard objectType == .task else { return nil }
+        switch (field, value) {
+        case ("energyLevel", .null): return "未指定"
+        case let ("energyLevel", .string(raw)): return V2TaskEnergyLevel(rawValue: raw)?.displayName
+        case ("firstStep", .null): return "未填写"
+        case let ("firstStep", .string(text)): return text
+        default: return nil
+        }
+    }
+
     public init(
         objectType: ObjectType,
         objectID: String,
@@ -118,15 +138,25 @@ public enum V2ScheduleMerge {
             )
         }
 
+        if rawBase.version < 7, rawBase == rawLocal, rawBase == rawRemote {
+            return .init(document: rawBase, conflicts: [])
+        }
+
         // Versions 1 and 2 predate the activity-tag catalog. A missing section
         // means "not represented", so inherit the merge base catalog rather
         // than interpreting the missing rows as deletions. When the base is also
         // legacy, seed its missing catalog with the initial defaults.
         let base = mergeCompatibleDocument(rawBase, missingCatalog: V2ActivityTag.initial, missingRules: [], missingPlans: [], missingQuestions: [])
-        let local = mergeCompatibleDocument(rawLocal, missingCatalog: base.activityTags, missingRules: base.recurringRules,
+        var local = mergeCompatibleDocument(rawLocal, missingCatalog: base.activityTags, missingRules: base.recurringRules,
             missingPlans: base.planItems, missingQuestions: base.explorationQuestions)
-        let remote = mergeCompatibleDocument(rawRemote, missingCatalog: base.activityTags, missingRules: base.recurringRules,
+        var remote = mergeCompatibleDocument(rawRemote, missingCatalog: base.activityTags, missingRules: base.recurringRules,
             missingPlans: base.planItems, missingQuestions: base.explorationQuestions)
+
+        if base.version >= 7 && (rawLocal.version < 7 || rawRemote.version < 7) {
+            let tasks = base.tasks.firstValuesByID
+            if rawLocal.version < 7 { inheritFocusFields(in: &local, from: tasks) }
+            if rawRemote.version < 7 { inheritFocusFields(in: &remote, from: tasks) }
+        }
 
         var conflicts: [V2ScheduleConflict] = []
         let timeZone = mergedScalar(
@@ -173,7 +203,7 @@ public enum V2ScheduleMerge {
             remote: remote.explorationQuestions,
             conflicts: &conflicts
         )
-        let mergedTasks = mergeTasks(
+        let mergedTasks = try mergeTasks(
             base: base.tasks,
             local: local.tasks,
             remote: remote.tasks,
@@ -218,6 +248,14 @@ public enum V2ScheduleMerge {
 }
 
 extension V2ScheduleMerge {
+    private static func inheritFocusFields(in document: inout V2ScheduleDocument, from baseline: [String: V2Task]) {
+        for index in document.tasks.indices {
+            guard let task = baseline[document.tasks[index].id] else { continue }
+            document.tasks[index].energyLevel = task.energyLevel
+            document.tasks[index].firstStep = task.firstStep
+        }
+    }
+
     /// Keep templates required by retained occurrence snapshots without changing the chosen future rule.
     static func preservingOccurrenceVersions(in document: V2ScheduleDocument,
                                               from sources: [V2ScheduleDocument]) -> V2ScheduleDocument {
@@ -421,9 +459,21 @@ private extension V2ScheduleMerge {
         local: [V2Task],
         remote: [V2Task],
         conflicts: inout [V2ScheduleConflict]
-    ) -> [V2Task] {
-        mergeRows(base, local, remote) { id, b, l, r in
+    ) throws -> [V2Task] {
+        try mergeRows(base, local, remote) { id, b, l, r in
             guard let candidate = mergePresence(base: b, local: l, remote: r) else { return nil }
+            if let b, b.status != .archived {
+                let localRemoved = l == nil || l?.status == .archived
+                let remoteRemoved = r == nil || r?.status == .archived
+                let edit = localRemoved ? r : l
+                if localRemoved != remoteRemoved, let edit, (b.hasFocusFields || edit.hasFocusFields),
+                   taskValues(b).filter({ $0.key != "updatedAt" }) != taskValues(edit).filter({ $0.key != "updatedAt" }) {
+                    conflicts.append(.init(objectType: .task, objectID: id, field: "presence",
+                        base: try record(b), local: try record(l), remote: try record(r)))
+                    // Keep the editable row until the user chooses how to handle the deletion.
+                    return edit
+                }
+            }
             guard let localCandidate = l, let remoteCandidate = r else { return candidate }
             if b == nil, let combined = mergeConcurrentGrowthCreation(localCandidate, remoteCandidate) { return combined }
             return mergeTaskFields(
@@ -650,7 +700,9 @@ private extension V2ScheduleMerge {
             growth: try? V2TaskGrowth.decode(stringValue(values["growth"])),
             activityTag: activityTagState?.assignment,
             activityTagRevision: activityTagState?.revision,
-            activityTagSuggestion: local.activityTagSuggestion
+            activityTagSuggestion: local.activityTagSuggestion,
+            energyLevel: enumValue(values["energyLevel"], as: V2TaskEnergyLevel.self),
+            firstStep: stringValue(values["firstStep"])
         )
     }
 
@@ -915,7 +967,9 @@ private extension V2ScheduleMerge {
             "source.location": task.sourceReference?.location.map(V2SchedulePrimitive.string) ?? .null,
             "source.updatedAt": task.sourceReference?.updatedAt.map { .string(encodeISO($0)) } ?? .null,
             "growth": task.growth.map { .string($0.json) } ?? .null,
-            "activityTag": encodeActivityTagState(task.activityTag, revision: task.activityTagRevision)
+            "activityTag": encodeActivityTagState(task.activityTag, revision: task.activityTagRevision),
+            "energyLevel": task.energyLevel.map { .string($0.rawValue) } ?? .null,
+            "firstStep": task.firstStep.map(V2SchedulePrimitive.string) ?? .null
         ]
     }
 

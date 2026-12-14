@@ -333,6 +333,7 @@ public struct V2CaptureState: Codable, Equatable, Sendable {
     public var categoryReceipts: [V2CategoryReceipt] = []
     public var imports: [V2ExternalImportReceipt]?
     public var finance: V2FinanceState?
+    public var materials: [String: V2CaptureMaterialMeta]?
     public init() {}
     public var latestEntries: [V2CaptureEntry] {
         Dictionary(grouping: entries, by: \.id).values.compactMap { $0.max { $0.revision < $1.revision } }

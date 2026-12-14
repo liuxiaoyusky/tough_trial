@@ -65,11 +65,22 @@ public enum V2ScheduleDocumentError: Error, Equatable, LocalizedError, Sendable 
     }
 }
 
+extension V2AppSnapshot {
+    mutating func retainFocusScheduleVersion() throws {
+        guard let version = scheduleDocumentState?.document.version else { return }
+        guard version <= V2ScheduleDocument.currentVersion else {
+            throw V2ScheduleMarkdownError.unsupportedVersion(version)
+        }
+        if version < 7 { scheduleDocumentState?.document.version = 7 }
+    }
+}
+
 public extension V2AppSnapshot {
     func scheduleDocument(using template: V2ScheduleDocument) -> V2ScheduleDocument {
         var document = template
         document.taskContexts = taskContexts
         document.tasks = tasks
+        if document.version < 7, tasks.contains(where: \.hasFocusFields) { document.version = 7 }
         document.activityTags = activityTags
         if document.version < 2, tasks.contains(where: { $0.growth != nil }) { document.version = 2 }
         if document.version < 3, !activityTags.isEmpty || tasks.contains(where: { $0.activityTag != nil }) {
@@ -161,6 +172,9 @@ public extension V2Engine {
                                   replacingBinding: Bool, at date: Date) throws -> V2ScheduleDocument {
         try V2ScheduleMarkdown.validate(incoming)
         var state = next.scheduleDocumentState ?? .init(document: incoming)
+        guard state.document.version <= V2ScheduleDocument.currentVersion else {
+            throw V2ScheduleMarkdownError.unsupportedVersion(state.document.version)
+        }
         let newBinding = replacingBinding && state.document.id != incoming.id
         if state.document.id != incoming.id && !replacingBinding { throw V2ScheduleDocumentError.differentDocument }
         var template = state.document
@@ -227,6 +241,11 @@ public extension V2Engine {
                                     bookmark: Data?, fileName: String?, at date: Date) throws {
         guard var state = next.scheduleDocumentState else { throw V2ScheduleDocumentError.notPrepared }
         guard state.document.id == document.id else { throw V2ScheduleDocumentError.differentDocument }
+        guard state.document.version <= V2ScheduleDocument.currentVersion else {
+            throw V2ScheduleMarkdownError.unsupportedVersion(state.document.version)
+        }
+        try V2ScheduleMarkdown.validate(document)
+        state.document.version = max(state.document.version, document.version)
         state.fileBaseline = document
         state.lastFileWriteAt = date
         if let bookmark { state.bookmark = bookmark }

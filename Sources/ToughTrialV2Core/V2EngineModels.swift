@@ -56,6 +56,17 @@ public struct V2TaskContext: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public enum V2TaskEnergyLevel: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    case deep, light
+
+    public var displayName: String {
+        switch self {
+        case .deep: "攻克难关"
+        case .light: "轻松推进"
+        }
+    }
+}
+
 public struct V2Task: Identifiable, Codable, Equatable, Sendable {
     public enum Kind: String, Codable, Equatable, Sendable {
         case goal
@@ -87,6 +98,11 @@ public struct V2Task: Identifiable, Codable, Equatable, Sendable {
     public var activityTag: V2ActivityTagAssignment?
     public var activityTagRevision: String?
     public var activityTagSuggestion: V2ActivityTagSuggestion?
+    public var energyLevel: V2TaskEnergyLevel?
+    public var firstStep: String?
+
+    var hasFocusFields: Bool { energyLevel != nil || firstStep != nil }
+
 
     public init(
         id: String,
@@ -104,7 +120,9 @@ public struct V2Task: Identifiable, Codable, Equatable, Sendable {
         growth: V2TaskGrowth? = nil,
         activityTag: V2ActivityTagAssignment? = nil,
         activityTagRevision: String? = nil,
-        activityTagSuggestion: V2ActivityTagSuggestion? = nil
+        activityTagSuggestion: V2ActivityTagSuggestion? = nil,
+        energyLevel: V2TaskEnergyLevel? = nil,
+        firstStep: String? = nil
     ) {
         self.id = id
         self.contextID = contextID
@@ -122,6 +140,8 @@ public struct V2Task: Identifiable, Codable, Equatable, Sendable {
         self.activityTag = activityTag
         self.activityTagRevision = activityTagRevision
         self.activityTagSuggestion = activityTagSuggestion
+        self.energyLevel = energyLevel
+        self.firstStep = firstStep?.trimmedIfNotEmpty
     }
 }
 
@@ -721,6 +741,7 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
     public var recurringRules: [V2RecurringRule]
     public var explorationQuestions: [V2ExplorationQuestion]
     public var explorationLegacyMigrationCompleted: Bool
+    public var focusDeckPreferences: [String: V2FocusDeckPreferences]?
 
     public init(
         schemaVersion: Int = V2AppSnapshot.currentSchemaVersion,
@@ -787,6 +808,7 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         case recurringRules
         case explorationQuestions
         case explorationLegacyMigrationCompleted
+        case focusDeckPreferences
     }
 
     public init(from decoder: Decoder) throws {
@@ -812,6 +834,7 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         recurringRules = try container.decodeIfPresent([V2RecurringRule].self, forKey: .recurringRules) ?? []
         explorationQuestions = schemaVersion >= 6 ? try container.decode([V2ExplorationQuestion].self, forKey: .explorationQuestions) : []
         explorationLegacyMigrationCompleted = try container.decodeIfPresent(Bool.self, forKey: .explorationLegacyMigrationCompleted) ?? false
+        focusDeckPreferences = try container.decodeIfPresent([String: V2FocusDeckPreferences].self, forKey: .focusDeckPreferences)
         guard capture.schemaVersion == 1, capture.finance?.schemaVersion == nil || capture.finance?.schemaVersion == 1 else { throw V2CaptureError.invalidSchema }
         scheduleDocumentState = try container.decodeIfPresent(V2ScheduleDocumentState.self, forKey: .scheduleDocumentState)
         scheduleReceipts = try container.decodeIfPresent(
@@ -848,6 +871,7 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         try container.encode(recurringRules, forKey: .recurringRules)
         try container.encode(explorationQuestions, forKey: .explorationQuestions)
         try container.encode(explorationLegacyMigrationCompleted, forKey: .explorationLegacyMigrationCompleted)
+        try container.encodeIfPresent(focusDeckPreferences, forKey: .focusDeckPreferences)
         guard includeCollections else { return }
         try container.encode(planItems, forKey: .planItems)
         try container.encode(tasks, forKey: .tasks)

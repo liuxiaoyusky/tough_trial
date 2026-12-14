@@ -105,31 +105,38 @@ public extension V2Engine {
                      mediaBlocks: [V2CaptureBlock]? = nil, at date: Date = Date(),
                      timeZone: TimeZone = .current) throws -> V2CaptureEntry {
         try commit(modules: ["core.capture"], commandID: "core.capture.create") { snapshot in
-            guard snapshot.capture.schemaVersion == 1 else { throw V2CaptureError.invalidSchema }
-            if let newSourceID {
-                guard id == nil, !newSourceID.isEmpty, newSourceID.count <= 512 else { throw V2CaptureError.invalidReference }
-                if let existing = snapshot.capture.latestEntries.first(where: { $0.id == newSourceID }) {
-                    guard existing.text == text, (mediaBlocks ?? []).isEmpty, existing.blocks.allSatisfy({ $0.kind == .text }) else { throw V2CaptureError.staleSource }
-                    return existing
-                }
-            }
-            let prior = id.flatMap { id in snapshot.capture.latestEntries.first { $0.id == id } }
-            let mediaBlocks = mediaBlocks ?? prior?.blocks.filter { $0.kind != .text } ?? []
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !mediaBlocks.isEmpty else { throw V2CaptureError.missingRequiredField }
-            guard text.count <= 50_000, mediaBlocks.count <= 20,
-                  mediaBlocks.allSatisfy({ $0.kind != .text && $0.assetID != nil }) else { throw V2CaptureError.invalidSchema }
-            guard mediaBlocks.allSatisfy({ block in snapshot.capture.assets.contains { $0.id == block.assetID && $0.kind.rawValue == block.kind.rawValue } }) else { throw V2CaptureError.assetUnavailable }
-            guard Set(mediaBlocks.map(\.id)).count == mediaBlocks.count else { throw V2CaptureError.invalidSchema }
-            if id != nil, prior == nil { throw V2CaptureError.invalidReference }
-            if let prior, expectedRevision != prior.revision { throw V2CaptureError.staleSource }
-            let block = V2CaptureBlock(id: prior?.blocks.first(where: { $0.kind == .text })?.id ?? UUID().uuidString, text: text)
-            let blocks = [block] + mediaBlocks
-            if let prior, prior.blocks == blocks { return prior }
-            let entry = V2CaptureEntry(id: id ?? newSourceID ?? UUID().uuidString, revision: (prior?.revision ?? 0) + 1,
-                recordedAt: date, timeZoneIdentifier: prior?.timeZoneIdentifier ?? timeZone.identifier, blocks: blocks)
-            snapshot.capture.entries.append(entry)
-            return entry
+            try Self.saveCaptureSource(in: &snapshot.capture, text: text, id: id, expectedRevision: expectedRevision,
+                                       newSourceID: newSourceID, mediaBlocks: mediaBlocks, at: date, timeZone: timeZone)
         }
+    }
+
+    internal static func saveCaptureSource(in capture: inout V2CaptureState, text: String, id: String? = nil,
+                                  expectedRevision: Int? = nil, newSourceID: String? = nil,
+                                  mediaBlocks: [V2CaptureBlock]?, allowsEmptyText: Bool = false, at date: Date, timeZone: TimeZone) throws -> V2CaptureEntry {
+        guard capture.schemaVersion == 1 else { throw V2CaptureError.invalidSchema }
+        if let newSourceID {
+            guard id == nil, !newSourceID.isEmpty, newSourceID.count <= 512 else { throw V2CaptureError.invalidReference }
+            if let existing = capture.latestEntries.first(where: { $0.id == newSourceID }) {
+                guard existing.text == text, (mediaBlocks ?? []).isEmpty, existing.blocks.allSatisfy({ $0.kind == .text }) else { throw V2CaptureError.staleSource }
+                return existing
+            }
+        }
+        let prior = id.flatMap { id in capture.latestEntries.first { $0.id == id } }
+        let mediaBlocks = mediaBlocks ?? prior?.blocks.filter { $0.kind != .text } ?? []
+        guard allowsEmptyText || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !mediaBlocks.isEmpty else { throw V2CaptureError.missingRequiredField }
+        guard text.count <= 50_000, mediaBlocks.count <= 20,
+              mediaBlocks.allSatisfy({ $0.kind != .text && $0.assetID != nil }) else { throw V2CaptureError.invalidSchema }
+        guard mediaBlocks.allSatisfy({ block in capture.assets.contains { $0.id == block.assetID && $0.kind.rawValue == block.kind.rawValue } }) else { throw V2CaptureError.assetUnavailable }
+        guard Set(mediaBlocks.map(\.id)).count == mediaBlocks.count else { throw V2CaptureError.invalidSchema }
+        if id != nil, prior == nil { throw V2CaptureError.invalidReference }
+        if let prior, expectedRevision != prior.revision { throw V2CaptureError.staleSource }
+        let block = V2CaptureBlock(id: prior?.blocks.first(where: { $0.kind == .text })?.id ?? UUID().uuidString, text: text)
+        let blocks = [block] + mediaBlocks
+        if let prior, prior.blocks == blocks { return prior }
+        let entry = V2CaptureEntry(id: id ?? newSourceID ?? UUID().uuidString, revision: (prior?.revision ?? 0) + 1,
+            recordedAt: date, timeZoneIdentifier: prior?.timeZoneIdentifier ?? timeZone.identifier, blocks: blocks)
+        capture.entries.append(entry)
+        return entry
     }
 
     @discardableResult

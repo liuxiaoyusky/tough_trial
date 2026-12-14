@@ -152,7 +152,20 @@ public enum V2ScheduleConflictResolver {
         case .remoteRequest: collection = "remoteRequests"
         default: throw V2ScheduleConflictResolutionError.invalidChoice
         }
-        if (item.objectType == .activityTag && item.field == "presence")
+        if item.objectType == .task, item.field == "presence", case .null = value {
+            guard var rows = document[collection] as? [[String: Any]],
+                  let index = rows.firstIndex(where: { $0["id"] as? String == item.objectID }) else {
+                throw V2ScheduleConflictResolutionError.invalidChoice
+            }
+            // Schedule rows represent intentional removals as archives so other
+            // devices can distinguish them from a truncated file.
+            rows[index]["status"] = V2Task.Status.archived.rawValue
+            rows[index]["archivedAt"] = rows[index]["updatedAt"]
+            document[collection] = rows
+            return
+        }
+        if (item.objectType == .task && item.field == "presence")
+            || (item.objectType == .activityTag && item.field == "presence")
             || (item.objectType == .explorationQuestion && item.field == "presence")
             || item.objectType == .recurringRule {
             guard var rows = document[collection] as? [[String: Any]] else {

@@ -15,3 +15,10 @@ public enum V2TaskDocumentContent {
                 string.substring(from: end))
     }
 }
+
+extension String {
+    var trimmedIfNotEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}

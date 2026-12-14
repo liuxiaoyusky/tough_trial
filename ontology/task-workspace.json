@@ -136,7 +136,7 @@
       "label": "共享任务更新规则",
       "binding": {
         "path": "Sources/ToughTrialV2Core/V2TaskDocumentEditing.swift",
-        "symbol": "V2Engine.updateTaskDocument(id:title:note:classification:expectedTask:at:)"
+        "symbol": "V2Engine.updateTaskDocument(id:title:note:classification:focusDetails:expectedTask:at:)"
       }
     },
     {

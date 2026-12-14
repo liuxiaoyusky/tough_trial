@@ -1,7 +1,7 @@
 import Foundation
 
 public struct V2ScheduleDocument: Codable, Equatable, Sendable {
-    public static let currentVersion = 6
+    public static let currentVersion = 7
 
     public var version: Int
     public var id: String
@@ -39,6 +39,7 @@ public struct V2ScheduleDocument: Codable, Equatable, Sendable {
             self.version = max(self.version, 5)
         }
         if !explorationQuestions.isEmpty { self.version = max(self.version, 6) }
+        if tasks.contains(where: \.hasFocusFields) { self.version = max(self.version, 7) }
         self.id = id
         self.timeZoneIdentifier = timeZoneIdentifier
         self.taskContexts = taskContexts
@@ -214,7 +215,7 @@ public enum V2ScheduleMarkdown {
                     sawRecurringRulesSection = true
                 }
                 if nextSection == .explorationQuestions {
-                    guard !sawExplorationQuestionsSection, version == 6 else {
+                    guard !sawExplorationQuestionsSection, (version ?? 0) >= 6 else {
                         throw V2ScheduleMarkdownError.malformedRecord("duplicate or legacy exploration question section")
                     }
                     sawExplorationQuestionsSection = true
@@ -327,9 +328,10 @@ public enum V2ScheduleMarkdown {
         lines.append("## 任务")
         for task in document.tasks {
             let checkbox = task.status == .done ? "x" : " "
-            lines.append("- [\(checkbox)] \(task.title) \(inlineMarker("task", taskAttributes(task)))")
+            let attributes = taskAttributes(task, version: document.version)
+            lines.append("- [\(checkbox)] \(task.title) \(inlineMarker("task", attributes))")
             appendNote(task.note, to: &lines)
-            lines.append(metadataMarker("task-meta", taskAttributes(task)))
+            lines.append(metadataMarker("task-meta", attributes))
             lines.append("")
         }
 
@@ -424,6 +426,9 @@ public enum V2ScheduleMarkdown {
         }
         if !document.explorationQuestions.isEmpty {
             guard document.version >= 6 else { throw V2ScheduleMarkdownError.unsupportedVersion(document.version) }
+        }
+        if document.version < 7, document.tasks.contains(where: \.hasFocusFields) {
+            throw V2ScheduleMarkdownError.unsupportedVersion(document.version)
         }
         for task in document.tasks {
             if let growth = task.growth {
@@ -661,6 +666,23 @@ private extension V2ScheduleMarkdown {
         if case .text("")? = tail.attributes["activityTagSource"] {
             throw V2ScheduleMarkdownError.invalidAttribute("activityTagSource")
         }
+        let focusKeys = ["energyLevel", "firstStep"]
+        if version >= 7 {
+            try requireMetadataKeys(tail.attributes, keys: focusKeys)
+            if case let .text(raw)? = parsedCheckbox.marker?.attributes["energyLevel"],
+               V2TaskEnergyLevel(rawValue: raw) == nil {
+                throw V2ScheduleMarkdownError.invalidAttribute("energyLevel")
+            }
+        } else if focusKeys.contains(where: { key in
+            if case .text? = tail.attributes[key] { return true }
+            if case .text? = parsedCheckbox.marker?.attributes[key] { return true }
+            return false
+        }) {
+            throw V2ScheduleMarkdownError.unsupportedVersion(version)
+        }
+        if case .text("")? = tail.attributes["energyLevel"] {
+            throw V2ScheduleMarkdownError.invalidAttribute("energyLevel")
+        }
         let activityTagID = try optionalText(tail.attributes, key: "activityTag")
         let activityTagSource = try optionalText(tail.attributes, key: "activityTagSource")
         let activityTagRevision: String?
@@ -701,7 +723,9 @@ private extension V2ScheduleMarkdown {
             sourceReference: try sourceReference(tail.attributes),
             growth: try V2TaskGrowth.decode(optionalText(tail.attributes, key: "growth")),
             activityTag: activityTag,
-            activityTagRevision: activityTagRevision
+            activityTagRevision: activityTagRevision,
+            energyLevel: try optionalEnumAttribute(tail.attributes, key: "energyLevel", as: V2TaskEnergyLevel.self),
+            firstStep: try optionalTextAttribute(tail.attributes, key: "firstStep")
         )
     }
 
@@ -1342,6 +1366,7 @@ private extension V2ScheduleMarkdown {
         for index in result.tasks.indices {
             result.tasks[index].title = transform(result.tasks[index].title, false)
             result.tasks[index].note = transform(result.tasks[index].note, true)
+            result.tasks[index].firstStep = result.tasks[index].firstStep.map { transform($0, true) }
         }
         for index in result.activityTags.indices {
             result.activityTags[index].name = transform(result.activityTags[index].name, false)
@@ -1438,8 +1463,8 @@ private extension V2ScheduleMarkdown {
         ]
     }
 
-    static func taskAttributes(_ task: V2Task) -> [String: String?] {
-        [
+    static func taskAttributes(_ task: V2Task, version: Int) -> [String: String?] {
+        var attributes: [String: String?] = [
             "id": task.id,
             "context": task.contextID,
             "parent": task.parentID,
@@ -1458,6 +1483,11 @@ private extension V2ScheduleMarkdown {
             "activityTagSource": task.activityTag?.source.rawValue,
             "activityTagRevision": task.activityTagRevision
         ]
+        if version >= 7 {
+            attributes.updateValue(task.energyLevel?.rawValue, forKey: "energyLevel")
+            attributes.updateValue(task.firstStep, forKey: "firstStep")
+        }
+        return attributes
     }
 
     static func activityTagAttributes(_ tag: V2ActivityTag) -> [String: String?] {

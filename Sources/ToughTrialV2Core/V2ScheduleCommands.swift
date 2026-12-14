@@ -139,6 +139,14 @@ public extension V2Engine {
                 throw V2EngineError.scheduleReceiptAlreadyUndone(id)
             }
 
+            for material in (snapshot.capture.materials ?? [:]).values {
+                if let action = material.derivedActions.first(where: { $0.receiptID == id }) {
+                    try self.moduleRuntime.requireCommand("core.capture.material.undo", modules: ["core.capture", "core.tasks"])
+                    _ = try self.undoMaterialAction(captureID: material.captureID, actionID: action.id, in: &snapshot, at: date, edits: edits)
+                    try self.moduleRuntime.requireCommand("core.capture.material.undo", modules: ["core.capture", "core.tasks"])
+                    return snapshot.scheduleReceipts[receiptIndex]
+                }
+            }
             let receipt = snapshot.scheduleReceipts[receiptIndex]
             snapshot = try self.restoredSnapshot(for: receipt, edits: edits)
             snapshot.scheduleReceipts[receiptIndex].undoneAt = date
@@ -377,16 +385,8 @@ private extension V2Engine {
             }
         }
 
-        let task = V2Task(
-            id: UUID().uuidString,
-            contextID: effectiveContextID,
-            parentID: parentID,
-            title: title,
-            note: operation.note ?? "",
-            createdAt: date,
-            updatedAt: date
-        )
-        edits.tasks.append(task, to: &snapshot.tasks)
+        let task = Self.appendDocumentTask(title: title, note: operation.note ?? "", parentID: parentID,
+                                           contextID: effectiveContextID, in: &snapshot, at: date, edits: edits)
         if let localID = operation.localID {
             aliases[localID] = task.id
         }
@@ -694,7 +694,7 @@ private extension V2Engine {
         return result
     }
 
-    func restoredSnapshot(for receipt: V2ScheduleReceipt, edits: V2SnapshotEdits = .init()) throws -> V2AppSnapshot {
+    internal func restoredSnapshot(for receipt: V2ScheduleReceipt, edits: V2SnapshotEdits = .init()) throws -> V2AppSnapshot {
         let positions = schedulePositions
         if let changes = receipt.executionChanges, !changes.isEmpty {
             let executions = changes.count > 1 ? snapshot.executionSegments.firstIndicesByID : nil

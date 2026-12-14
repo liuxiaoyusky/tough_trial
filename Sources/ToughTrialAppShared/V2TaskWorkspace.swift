@@ -163,10 +163,20 @@ public final class V2TaskWorkspace: ObservableObject {
     }
 
     @discardableResult public func save() -> Bool {
+        save(focusDetails: nil)
+    }
+
+    /// Saves explicit focus fields and any pending text together for the selected task.
+    @discardableResult public func saveTaskFocus(_ details: V2TaskFocusDetails) -> Bool {
+        guard draft?.original != nil else { issue = "请先保存并选择一项任务。"; return false }
+        return save(focusDetails: details)
+    }
+
+    private func save(focusDetails: V2TaskFocusDetails?) -> Bool {
         guard !isComposing else { issue = "请先确认输入法候选词，再保存。"; return false }
         guard !draftUnavailable else { issue = "请先恢复草稿文件，再保存修改。"; return false }
         guard let pending = draft else { return true }
-        guard pending.isNew || hasChanges else { return true }
+        guard pending.isNew || hasChanges || focusDetails != nil else { return true }
         let fields = V2TaskDocumentContent.split(pending.text)
         guard !fields.title.isEmpty else { issue = "第一段需要写下任务标题，正文可以留空。"; return false }
         do {
@@ -179,7 +189,7 @@ public final class V2TaskWorkspace: ObservableObject {
                 ]), requestID: "workspace-create:" + pending.id)
             } else if let original = pending.original {
                 receipt = try engine.updateTaskDocument(id: original.id, title: fields.title, note: fields.note,
-                    expectedTask: original)
+                    focusDetails: focusDetails, expectedTask: original)
             } else { return false }
             refresh()
             let id = pending.original?.id ?? receipt.changes.first(where: { $0.afterTask != nil })?.entityID

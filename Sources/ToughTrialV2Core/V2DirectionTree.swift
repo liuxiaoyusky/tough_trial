@@ -76,8 +76,8 @@ private struct V2DirectionTreeNodeDefinition {
     var colorKey: String
 }
 
-private enum V2DirectionTreeDefinition {
-    private static let root = "00000000-0000-4000-8000-000000000001"
+enum V2DirectionTreeDefinition {
+    static let root = "00000000-0000-4000-8000-000000000001"
     private static let career = "00000000-0000-4000-8000-000000000002"
     private static let careerInvestment = "00000000-0000-4000-8000-000000000003"
     private static let careerBusiness = "00000000-0000-4000-8000-000000000004"
@@ -100,7 +100,7 @@ private enum V2DirectionTreeDefinition {
     private static let leisure = "00000000-0000-4000-8000-000000000021"
     private static let retro = "00000000-0000-4000-8000-000000000022"
 
-    static let nodes: [V2DirectionTreeNodeDefinition] = [
+    fileprivate static let nodes: [V2DirectionTreeNodeDefinition] = [
         .init(id: root, parentID: nil, title: "长期方向", order: 0, colorKey: root),
         .init(id: career, parentID: root, title: "职业竞争力", order: 0, colorKey: career),
         .init(id: careerInvestment, parentID: career, title: "投资与基金管理", order: 0, colorKey: career),

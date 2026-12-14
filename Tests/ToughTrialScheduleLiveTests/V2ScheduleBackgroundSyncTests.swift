@@ -14,6 +14,25 @@ final class V2ScheduleBackgroundSyncTests: XCTestCase {
         return engine
     }
 
+    func testFutureScheduleIsRejectedBeforeUpload() async throws {
+        let engine = try configured()
+        _ = try engine.updateTaskFocus(id: engine.snapshot.tasks[0].id, energyLevel: .deep, firstStep: nil)
+        let attempt = try engine.beginScheduleSync()
+        let current = engine.snapshot
+        let markdown = try V2ScheduleMarkdown.encode(attempt.local)
+        let remote = SyncTestRemote(content: markdown.replacingOccurrences(of: "version=\"7\"", with: "version=\"8\""))
+        let client = V2GitHubScheduleClient(location: location, token: "synthetic", transport: remote)
+        do {
+            _ = try await V2ScheduleSynchronizer.transfer(attempt, using: client)
+            XCTFail("Future schedule must stop before upload")
+        } catch {
+            XCTAssertEqual(error as? V2ScheduleMarkdownError, .unsupportedVersion(8))
+        }
+        let writes = await remote.writes
+        XCTAssertEqual(writes, 0)
+        XCTAssertEqual(engine.snapshot, current)
+    }
+
     func testFileRestoreRefusesAmbiguousHistoryAndRecords() throws {
         let original = try configured().snapshot
         let before = try XCTUnwrap(original.scheduleDocumentState?.document)
@@ -484,6 +503,10 @@ private extension V2ScheduleSyncAttempt {
 private actor SyncTestRemote: V2PlanningHTTPTransport {
     private var content: String?
     private(set) var writes = 0
+
+    init(content: String? = nil) {
+        self.content = content
+    }
 
     func title() throws -> String? {
         guard let content else { return nil }
