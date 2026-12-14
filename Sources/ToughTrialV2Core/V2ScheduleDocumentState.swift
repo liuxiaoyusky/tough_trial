@@ -71,17 +71,17 @@ public extension V2AppSnapshot {
         document.taskContexts = taskContexts
         document.tasks = tasks
         document.activityTags = activityTags
-        if tasks.contains(where: { $0.growth != nil }) { document.version = max(document.version, 2) }
-        if !activityTags.isEmpty || tasks.contains(where: { $0.activityTag != nil }) {
-            document.version = max(document.version, 3)
+        if document.version < 2, tasks.contains(where: { $0.growth != nil }) { document.version = 2 }
+        if document.version < 3, !activityTags.isEmpty || tasks.contains(where: { $0.activityTag != nil }) {
+            document.version = 3
         }
         document.explorationQuestions = explorationQuestions
         if !explorationQuestions.isEmpty { document.version = max(document.version, 6) }
         document.recurringRules = recurringRules
         document.planItems = planItems
-        if !recurringRules.isEmpty || planItems.contains(where: { $0.dailyOccurrence != nil || $0.note != nil || $0.status == .notCompleted }) { document.version = max(document.version, 5) }
+        if document.version < 5, !recurringRules.isEmpty || planItems.contains(where: { $0.dailyOccurrence != nil || $0.note != nil || $0.status == .notCompleted }) { document.version = 5 }
         document.executionSegments = executionSegments
-        if executionSegments.contains(where: { $0.timeCorrections != nil }) { document.version = max(document.version, 4) }
+        if document.version < 4, executionSegments.contains(where: { $0.timeCorrections != nil }) { document.version = 4 }
         return document
     }
 }

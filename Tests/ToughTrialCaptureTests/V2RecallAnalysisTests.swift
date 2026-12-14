@@ -3,6 +3,42 @@ import XCTest
 @testable import ToughTrialV2Core
 
 final class V2RecallAnalysisTests: XCTestCase {
+    func testLookbackPreservesSessionOrderAndNaturalDaysAcrossClockChanges() throws {
+        for (zone, year, month, day) in [
+            ("America/New_York", 2026, 3, 9), ("America/New_York", 2026, 11, 2),
+            ("America/Sao_Paulo", 2018, 11, 5), ("Asia/Hong_Kong", 2026, 12, 14)
+        ] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: zone))
+            let date = try XCTUnwrap(calendar.date(from: .init(year: year, month: month, day: day, hour: 12)))
+            let today = calendar.startOfDay(for: date)
+            let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: date))
+            let start = calendar.startOfDay(for: yesterday)
+            var snapshot = V2AppSnapshot.empty
+            snapshot.executionSegments = [
+                .init(id: "early", titleSnapshot: "边界以前", startAt: start.addingTimeInterval(-100), endAt: start, source: .normal),
+                .init(id: "a", sessionID: "work", titleSnapshot: "工作", startAt: start, endAt: start.addingTimeInterval(30), source: .normal),
+                .init(id: "b", sessionID: "work", titleSnapshot: "继续工作", startAt: yesterday, endAt: yesterday.addingTimeInterval(180), source: .normal),
+                .init(id: "bridge", titleSnapshot: "跨日", startAt: today.addingTimeInterval(-60), endAt: today.addingTimeInterval(60), source: .normal)
+            ]
+            snapshot.planItems = [
+                .init(id: "previous", date: start, title: "昨天"),
+                .init(id: "today", date: today, title: "今天"),
+                .init(id: "canceled", date: today, title: "取消", status: .canceled)
+            ]
+            let engine = V2Engine(snapshot: snapshot)
+            let evidence = engine.recallEvidence(date: yesterday, now: date, calendar: calendar)
+            XCTAssertEqual(evidence.planItems.map(\.id), ["previous"], zone)
+            let refs = engine.recallReferenceCandidates(date: date, now: date, lookbackDays: 1, calendar: calendar)
+            let past = refs.filter { $0.kind == .past }
+            XCTAssertEqual(past.map(\.references.segmentIDs), evidence.executionEvents.map(\.segmentIDs), zone)
+            XCTAssertEqual(Set(past.flatMap(\.references.segmentIDs)), ["a", "b", "bridge"], zone)
+            XCTAssertEqual(refs.filter { $0.kind != .past },
+                           engine.recallReferenceCandidates(date: date, now: date, lookbackDays: 0, calendar: calendar))
+            XCTAssertEqual(engine.snapshot, snapshot)
+        }
+    }
+
     func testDayBoundaryAndProjectionNeverMutateRecords() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!

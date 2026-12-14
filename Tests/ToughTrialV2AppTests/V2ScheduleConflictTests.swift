@@ -149,7 +149,7 @@ final class V2ScheduleConflictTests: XCTestCase {
         let document = V2ScheduleDocument(id: "auto", timeZoneIdentifier: "UTC", taskContexts: [], tasks: [], planItems: [], executionSegments: [])
         var github = V2ScheduleGitHubState(location: .init(owner: "fixture", repository: "repo", branch: "main", path: "schedule.md"))
         func eligible(after seconds: Double) -> Bool {
-            V2AppStore.shouldAutomaticallySync(github, document: document, lastCheckedAt: now.addingTimeInterval(-seconds),
+            V2AppStore.shouldAutomaticallySync(github, hasLocalChanges: github.baseline != document, lastCheckedAt: now.addingTimeInterval(-seconds),
                 now: now, isBusy: false, needsConfirmation: false)
         }
         XCTAssertFalse(eligible(after: 100), "Saving a configuration alone cannot upload data")
@@ -164,7 +164,7 @@ final class V2ScheduleConflictTests: XCTestCase {
             XCTFail("Blocked sync should not rebuild the entire schedule")
             return document
         }
-        XCTAssertFalse(V2AppStore.shouldAutomaticallySync(github, document: unexpectedRead(),
+        XCTAssertFalse(V2AppStore.shouldAutomaticallySync(github, hasLocalChanges: github.baseline != unexpectedRead(),
             lastCheckedAt: .distantPast, now: now, isBusy: false, needsConfirmation: false))
         github.lastFailure = nil
         github.lastSyncedAt = now

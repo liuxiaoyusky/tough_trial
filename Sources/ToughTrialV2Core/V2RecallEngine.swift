@@ -205,15 +205,15 @@ public extension V2Engine {
         calendar: Calendar = .current
     ) -> V2RecallEvidenceSnapshot {
         let dayStart = calendar.startOfDay(for: date)
-        let events = Self.recallExecutionEvents(
-            date: dayStart,
-            now: now,
-            calendar: calendar,
-            snapshot: snapshot
-        )
+        let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart
+        let events = Self.recallExecutionEvents(dayStart: dayStart, dayEnd: dayEnd, now: now,
+                                                segments: snapshot.executionSegments)
+        let interval = calendar.dateInterval(of: .day, for: dayStart)
         let planItems = snapshot.planItems
-            .filter {
-                $0.status != .canceled && calendar.isDate($0.date, inSameDayAs: dayStart)
+            .filter { item in
+                guard item.status != .canceled else { return false }
+                if let interval, item.date < interval.start || item.date >= interval.end { return false }
+                return calendar.isDate(item.date, inSameDayAs: dayStart)
             }
             .sorted {
                 let lhs = $0.startAt ?? $0.date
@@ -223,7 +223,7 @@ public extension V2Engine {
             }
         let deviation = Self.makePlanDeviation(
             date: dayStart,
-            dayEnd: calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart,
+            dayEnd: dayEnd,
             now: now,
             planItems: planItems,
             events: events
@@ -277,14 +277,23 @@ public extension V2Engine {
         })
 
         guard lookbackDays > 0 else { return candidates }
+        // Only executions are shown for previous days. Narrow the history once, then
+        // clip each session to each local day it actually overlaps.
+        var days: [(start: Date, end: Date, label: String)] = []
         for offset in 1...lookbackDays {
-            guard let pastDate = calendar.date(byAdding: .day, value: -offset, to: date) else {
-                continue
-            }
-            let label = Self.recallDayLabel(pastDate, calendar: calendar)
-            let pastEvidence = recallEvidence(date: pastDate, now: now, calendar: calendar)
-            candidates.append(contentsOf: pastEvidence.executionEvents.map {
-                Self.referenceCandidate(from: $0, kind: .past, dateLabel: label)
+            guard let past = calendar.date(byAdding: .day, value: -offset, to: date) else { continue }
+            let start = calendar.startOfDay(for: past)
+            guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { continue }
+            days.append((start, end, Self.recallDayLabel(past, calendar: calendar)))
+        }
+        guard let lower = days.map(\.start).min(), let upper = days.map(\.end).max() else { return candidates }
+        let recent = snapshot.executionSegments.filter {
+            Self.overlapsRecallDay($0, dayStart: lower, dayEnd: upper, now: now)
+        }
+        for day in days {
+            let events = Self.recallExecutionEvents(dayStart: day.start, dayEnd: day.end, now: now, segments: recent)
+            candidates.append(contentsOf: events.map {
+                Self.referenceCandidate(from: $0, kind: .past, dateLabel: day.label)
             })
         }
         return candidates
@@ -373,14 +382,10 @@ private extension V2Engine {
     }
 
     static func recallExecutionEvents(
-        date: Date,
-        now: Date,
-        calendar: Calendar,
-        snapshot: V2AppSnapshot
+        dayStart: Date, dayEnd: Date, now: Date, segments history: [V2ExecutionSegment]
     ) -> [V2RecallExecutionEvidence] {
-        let dayStart = calendar.startOfDay(for: date)
-        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return [] }
-        let segments = snapshot.executionSegments.filter {
+        guard dayEnd > dayStart else { return [] }
+        let segments = history.filter {
             overlapsRecallDay($0, dayStart: dayStart, dayEnd: dayEnd, now: now)
         }
         let groups = Dictionary(grouping: segments, by: \V2ExecutionSegment.logicalSessionID)

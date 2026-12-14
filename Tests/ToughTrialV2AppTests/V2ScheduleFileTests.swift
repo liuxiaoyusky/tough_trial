@@ -9,9 +9,11 @@ final class V2ScheduleFileTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("日程.md")
         let disk = V2JSONSnapshotStore(fileURL: directory.appendingPathComponent("snapshot.json"))
-        let engine = V2Engine(store: disk)
         let date = Date(timeIntervalSince1970: 1_795_000_000)
-        _ = try engine.createTask(title: "保留本地任务", at: date)
+        let task = try V2Engine(store: disk).createTask(title: "保留本地任务", at: date)
+        // Start from the persisted precision of the automatically enqueued reminder.
+        let engine = try V2Engine.load(from: disk)
+        XCTAssertEqual(engine.snapshot.tasks, [task])
         let document = try engine.prepareScheduleDocument(timeZoneIdentifier: "UTC")
         try Data(V2ScheduleMarkdown.encode(document).utf8).write(to: file)
         let original = try V2ScheduleFileIO.read(url: file)

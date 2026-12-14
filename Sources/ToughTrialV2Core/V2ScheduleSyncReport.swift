@@ -44,6 +44,11 @@ public enum V2ScheduleSyncStatus: Equatable, Sendable {
 
     public static func resolve(github: V2ScheduleGitHubState?, document: V2ScheduleDocument?,
                                enabled: Bool, busy: Bool, hasError: Bool) -> Self {
+        resolve(github: github, hasLocalChanges: github?.baseline != document, enabled: enabled, busy: busy, hasError: hasError)
+    }
+
+    public static func resolve(github: V2ScheduleGitHubState?, hasLocalChanges: @autoclosure () -> Bool,
+                               enabled: Bool, busy: Bool, hasError: Bool) -> Self {
         guard enabled else { return .disabled }
         if busy { return .syncing }
         guard let github else { return .notConnected }
@@ -51,7 +56,7 @@ public enum V2ScheduleSyncStatus: Equatable, Sendable {
         if let conflict = github.conflict { return .conflict(conflict.conflicts.count) }
         if hasError || github.lastFailure != nil { return .failed }
         guard github.lastSyncedAt != nil else { return .awaitingFirstSync }
-        if github.requiresRetry || github.baseline != document { return .pending }
+        if github.requiresRetry || hasLocalChanges() { return .pending }
         return .synced
     }
 }

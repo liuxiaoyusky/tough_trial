@@ -287,6 +287,36 @@ final class V2IncrementalSnapshotTests: XCTestCase {
         }
     }
 
+    func testSavedTaskPositionsTrackIdentityAcrossPageBoundariesAndRestarts() throws {
+        var seed = V2AppSnapshot.empty
+        seed.tasks = (0..<67).map { .init(id: "t\($0)", title: "任务 \($0)", createdAt: date, updatedAt: date) }
+        try store.save(seed)
+        let engine = try V2Engine.load(from: store)
+        let original = engine.taskIdentityRevision
+        XCTAssertEqual(engine.schedulePositions.tasks["t64"], 64)
+        try engine.commitHost {
+            $0.tasks[31].title = "页尾"
+            $0.tasks[32].title = "页首"
+            $0.tasks[66].note = "最后一条"
+        }
+        XCTAssertEqual(engine.taskIdentityRevision, original)
+        XCTAssertEqual(engine.task(id: "t32")?.title, "页首")
+        try engine.commitHost { $0.tasks.swapAt(31, 64) }
+        XCTAssertEqual(engine.taskIdentityRevision, original + 1)
+        XCTAssertEqual(engine.schedulePositions.tasks["t64"], 31)
+        XCTAssertEqual(engine.schedulePositions.tasks["t31"], 64)
+        try engine.commitHost { $0.tasks[66].id = "t32" }
+        XCTAssertEqual(engine.taskIdentityRevision, original + 2)
+        XCTAssertEqual(engine.duplicateTaskIDs, ["t32"])
+        XCTAssertNil(engine.schedulePositions.tasks["t66"])
+        try engine.commitHost { $0.tasks.removeLast() }
+        XCTAssertEqual(engine.taskIdentityRevision, original + 3)
+        XCTAssertTrue(engine.duplicateTaskIDs.isEmpty)
+        let reopened = try V2Engine.load(from: store)
+        XCTAssertEqual(reopened.snapshot.tasks, engine.snapshot.tasks)
+        XCTAssertEqual(reopened.schedulePositions.tasks, engine.schedulePositions.tasks)
+    }
+
     func testSavedPlanIndexesTrackEditedRowsAndDropChangedMembershipAcrossPages() throws {
         let rule = V2RecurringRule(id: "rule", taskID: "daily", timeZoneIdentifier: "UTC",
             createdAt: date.addingTimeInterval(-86_400), versions: [.init(id: "v", effectiveDay: "2020-01-01", title: "阅读")])

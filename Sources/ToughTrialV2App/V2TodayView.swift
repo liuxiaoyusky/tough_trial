@@ -32,11 +32,19 @@ struct V2TodayView: View {
     @State private var isPlanRemindersPresented = false
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack { Spacer(); V2SyncStatusButton(store: store) }
-                    .padding(.horizontal, 16)
-                    .background(V2Theme.page)
+        #if os(macOS)
+        // The Mac sidebar already owns navigation. Each modal keeps its own stack.
+        todayContent
+        #else
+        NavigationStack { todayContent }
+        #endif
+    }
+
+    private var todayContent: some View {
+        VStack(spacing: 0) {
+            HStack { Spacer(); V2SyncStatusButton(store: store) }
+                .padding(.horizontal, 16)
+                .background(V2Theme.page)
             ZStack(alignment: .bottomTrailing) {
                 V2TodayBackground()
 
@@ -119,55 +127,53 @@ struct V2TodayView: View {
                 .padding(.trailing, 24)
                 .padding(.bottom, 78)
             }
+        }
+        #if os(iOS)
+        .navigationBarHidden(true)
+        #endif
+        .onChange(of: store.todayRunningSessions.first?.id) { _, _ in
+            isFocusExpanded = true
+        }
+        .v2Sheet(isPresented: $isQuickAddPresented) {
+            NavigationStack {
+                V2TaskEditor(mode: .create(location: "今天 · 加入当天安排", identifier: "today.quickAdd"), onSave: { title, note in
+                    if store.quickAddTodayTask(title: title, note: note) {
+                        isQuickAddPresented = false
+                        return nil
+                    }
+                    return store.errorMessage ?? "保存失败，请重试。"
+                }, onCancel: { isQuickAddPresented = false })
             }
-            #if os(iOS)
-            .navigationBarHidden(true)
-            #endif
-            .onChange(of: store.todayRunningSessions.first?.id) { _, _ in
-                isFocusExpanded = true
-            }
-            .v2Sheet(isPresented: $isQuickAddPresented) {
-                NavigationStack {
-                    V2TaskEditor(mode: .create(location: "今天 · 加入当天安排", identifier: "today.quickAdd"), onSave: { title, note in
-                        if store.quickAddTodayTask(title: title, note: note) {
-                            isQuickAddPresented = false
-                            return nil
-                        }
-                        return store.errorMessage ?? "保存失败，请重试。"
-                    }, onCancel: { isQuickAddPresented = false })
-                }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+        .v2Sheet(
+            isPresented: $isZenTaskPickerPresented,
+            onDismiss: startPendingZen
+        ) {
+            V2TodayZenTaskPicker(
+                tasks: zenSelectableTasks,
+                searchText: $zenTaskSearchText,
+                onSelect: { queueZenStart(.task($0)) },
+                onStartUnlinked: { queueZenStart(.unlinked) },
+                onCancel: dismissZenTaskPicker
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .v2Sheet(isPresented: $isPlanRemindersPresented) {
+            V2PlanRemindersView(store: store)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-            }
-            .v2Sheet(
-                isPresented: $isZenTaskPickerPresented,
-                onDismiss: startPendingZen
-            ) {
-                V2TodayZenTaskPicker(
-                    tasks: zenSelectableTasks,
-                    searchText: $zenTaskSearchText,
-                    onSelect: { queueZenStart(.task($0)) },
-                    onStartUnlinked: { queueZenStart(.unlinked) },
-                    onCancel: dismissZenTaskPicker
-                )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
-            .v2Sheet(isPresented: $isPlanRemindersPresented) {
-                V2PlanRemindersView(store: store)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-            }
-            .alert("操作未完成", isPresented: errorBinding) {
-                Button("知道了") {
-                    store.dismissError()
-                }
-            } message: {
-                Text(store.errorMessage ?? "请稍后再试。")
-            }
-            .overlay(alignment: .bottomTrailing) { V2TaskCompletionToast(store: store).padding(.horizontal, 20).padding(.bottom, 150) }
-
         }
+        .alert("操作未完成", isPresented: errorBinding) {
+            Button("知道了") {
+                store.dismissError()
+            }
+        } message: {
+            Text(store.errorMessage ?? "请稍后再试。")
+        }
+        .overlay(alignment: .bottomTrailing) { V2TaskCompletionToast(store: store).padding(.horizontal, 20).padding(.bottom, 150) }
     }
 
     private func focusSession(_ session: V2ActiveSession) {

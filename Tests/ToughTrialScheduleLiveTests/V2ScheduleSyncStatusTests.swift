@@ -21,6 +21,113 @@ final class V2ScheduleSyncStatusTests: XCTestCase {
         return .resolve(github: state.github, document: engine.snapshot.scheduleDocument(using: state.document),
             enabled: enabled, busy: busy, hasError: error)
     }
+    func testRepeatedStatusReadsFollowLocalEditsAndBaselineOnlyChanges() throws {
+        let engine = try engine()
+        try sync(engine)
+        let base = try XCTUnwrap(engine.snapshot.scheduleDocumentState?.github?.baseline)
+        for _ in 0..<2 { XCTAssertFalse(engine.hasLocalScheduleChanges) }
+        let version = engine.workspaceRevision
+        var different = base
+        different.tasks[0].title = "来自另一端"
+        try engine.commitHost { $0.scheduleDocumentState?.github?.baseline = different }
+        XCTAssertEqual(engine.workspaceRevision, version)
+        XCTAssertTrue(engine.hasLocalScheduleChanges)
+        XCTAssertEqual(status(engine), .pending)
+        try engine.commitHost { $0.scheduleDocumentState?.github?.baseline = base }
+        XCTAssertFalse(engine.hasLocalScheduleChanges)
+        try engine.commitHost { $0.tasks[0].title = "新标题" }
+        XCTAssertTrue(engine.hasLocalScheduleChanges)
+        try engine.commitHost { $0.tasks[0].title = base.tasks[0].title }
+        XCTAssertFalse(engine.hasLocalScheduleChanges)
+        try engine.commitHost { $0.scheduleDocumentState?.github?.requiresRetry = true }
+        XCTAssertFalse(engine.hasLocalScheduleChanges)
+        XCTAssertEqual(status(engine), .pending)
+    }
+
+    func testSavedPageComparisonTracksLateRowsRestoresAndRemoteOnlyEdits() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = V2JSONSnapshotStore(fileURL: directory.appendingPathComponent("local.json"))
+        let original = try engine()
+        try original.commitHost { value in
+            for i in 1...70 {
+                var task = value.tasks[0]
+                task.id = "t\(i)"
+                value.tasks.append(task)
+                value.planItems.append(.init(id: "p\(i)", date: date, taskID: task.id, title: "计划"))
+                value.executionSegments.append(.init(id: "e\(i)", taskID: task.id, titleSnapshot: "记录",
+                    startAt: date, endAt: date.addingTimeInterval(60), endReason: .stopped, source: .normal))
+            }
+        }
+        try sync(original)
+        try file.save(original.snapshot)
+        let subject = try V2Engine.load(from: file)
+        let base = try XCTUnwrap(subject.snapshot.scheduleDocumentState?.github?.baseline)
+        func check(_ expected: Bool, line: UInt = #line) {
+            let state = subject.snapshot.scheduleDocumentState!
+            let direct = state.github?.baseline != subject.snapshot.scheduleDocument(using: state.document)
+            XCTAssertEqual(direct, expected, line: line)
+            XCTAssertEqual(subject.hasLocalScheduleChanges, direct, line: line)
+            XCTAssertEqual(subject.hasLocalScheduleChanges, direct, line: line)
+        }
+        check(false)
+        try subject.commitHost { $0.tasks[68].title = "末页" }
+        check(true)
+        try subject.commitHost { $0.tasks[68].title = base.tasks[68].title }
+        check(false)
+        try subject.commitHost { $0.planItems[32].title = "页边界" }
+        check(true)
+        try subject.commitHost { $0.planItems[32].title = base.planItems[32].title }
+        check(false)
+        try subject.commitHost { $0.executionSegments[69].note = "末条" }
+        check(true)
+        try subject.commitHost { $0.executionSegments[69].note = "" }
+        check(false)
+        try subject.commitHost { $0.scheduleDocumentState?.github?.baseline?.executionSegments[68].note = "远端" }
+        check(true)
+        try subject.commitHost { $0.scheduleDocumentState?.github?.baseline = base }
+        check(false)
+        try subject.commitHost { $0.scheduleDocumentState?.github?.baseline?.tasks[0].title = "远端" }
+        check(true)
+        try subject.commitHost { $0.scheduleDocumentState?.github?.baseline = base }
+        check(false)
+        try subject.commitHost { $0.scheduleDocumentState?.github?.baseline?.planItems[32].title = "远端" }
+        check(true)
+        try subject.commitHost { $0.scheduleDocumentState?.github?.baseline = base }
+        check(false)
+        try subject.commitHost { $0.scheduleDocumentState?.document.preamble = "元数据也要比较" }
+        check(true)
+        try subject.commitHost { $0.scheduleDocumentState?.document.preamble = base.preamble }
+        check(false)
+        try subject.commitHost { $0.tasks.swapAt(0, 70) }
+        check(true)
+        try subject.commitHost { $0.tasks.swapAt(0, 70) }
+        check(false)
+        try subject.commitHost { $0.executionSegments.removeLast() }
+        check(true)
+        XCTAssertTrue(try V2Engine.load(from: file).hasLocalScheduleChanges)
+    }
+
+    func testStatusDoesNotReadTheDocumentUntilItNeedsToCompareContent() throws {
+        let engine = try engine()
+        try sync(engine)
+        var github = try XCTUnwrap(engine.snapshot.scheduleDocumentState?.github)
+        var reads = 0
+        func compare() -> Bool { reads += 1; return engine.hasLocalScheduleChanges }
+        func resolve(_ enabled: Bool = true, busy: Bool = false, error: Bool = false) -> V2ScheduleSyncStatus {
+            .resolve(github: github, hasLocalChanges: compare(), enabled: enabled, busy: busy, hasError: error)
+        }
+        XCTAssertEqual(resolve(false), .disabled)
+        XCTAssertEqual(resolve(busy: true), .syncing)
+        XCTAssertEqual(resolve(error: true), .failed)
+        github.requiresRetry = true
+        XCTAssertEqual(resolve(), .pending)
+        github.requiresRetry = false
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(resolve(), .synced)
+        XCTAssertEqual(reads, 1)
+    }
+
     func testFirstSyncAndUploadOnlyCountsPersistAcrossReload() throws {
         let engine = try engine()
         XCTAssertEqual(status(engine), .awaitingFirstSync)

@@ -19,7 +19,7 @@ extension V2AppStore {
         foregroundCaptureSyncTask = nil
     }
 
-    static func shouldAutomaticallySync(_ github: V2ScheduleGitHubState, document: @autoclosure () -> V2ScheduleDocument,
+    static func shouldAutomaticallySync(_ github: V2ScheduleGitHubState, hasLocalChanges: @autoclosure () -> Bool,
                                         lastCheckedAt: Date, now: Date, isBusy: Bool, needsConfirmation: Bool) -> Bool {
         guard github.automaticSyncEnabled != false, !isBusy, !needsConfirmation, github.conflict == nil, github.initialMerge == nil,
               github.lastFailure != .authorization, github.lastFailure != .invalidDocument else { return false }
@@ -27,14 +27,14 @@ extension V2AppStore {
         guard github.lastSyncedAt != nil || github.lastFailure != nil || github.activeAttemptID != nil else { return false }
         let elapsed = now.timeIntervalSince(lastCheckedAt)
         if github.lastFailure != nil { return elapsed >= 30 }
-        return elapsed >= 30 || (elapsed >= 5 && (github.requiresRetry || github.baseline != document()))
+        return elapsed >= 30 || (elapsed >= 5 && (github.requiresRetry || hasLocalChanges()))
     }
 
     func runForegroundScheduleSync() async {
         var lastCheckedAt = Date.distantPast
         while !Task.isCancelled {
-            if let state = engine.snapshot.scheduleDocumentState, let github = state.github,
-               Self.shouldAutomaticallySync(github, document: engine.snapshot.scheduleDocument(using: state.document),
+            if let github = engine.snapshot.scheduleDocumentState?.github,
+               Self.shouldAutomaticallySync(github, hasLocalChanges: engine.hasLocalScheduleChanges,
                    lastCheckedAt: lastCheckedAt, now: Date(), isBusy: scheduleSyncBusy, needsConfirmation: pendingScheduleConflict != nil) {
                 lastCheckedAt = Date()
                 await synchronizeConfiguredSchedule()

@@ -224,6 +224,68 @@ struct V2SnapshotImage: Sendable {
         blocks.append(Block(Data(try encoder.encode(V2AppSnapshot.RemainingFields(snapshot: value)).dropFirst())))
     }
 
+    /// Each entry proves equality at one offset, for one immutable saved page and
+    /// one unchanged remote baseline. A rewritten page always needs a new comparison.
+    struct ScheduleComparison {
+        private var equalPages: [Key: Block] = [:]
+
+        mutating func baselineChanged(from old: V2ScheduleDocument?, to new: V2ScheduleDocument?) {
+            guard !equalPages.isEmpty else { return }
+            guard let old, let new, old.tasks.sharesStorage(with: new.tasks),
+                  old.planItems.sharesStorage(with: new.planItems),
+                  old.executionSegments.sharesStorage(with: new.executionSegments) else {
+                equalPages.removeAll()
+                return
+            }
+        }
+
+        mutating func matches(_ current: V2ScheduleDocument, baseline: V2ScheduleDocument, image: V2SnapshotImage?) -> Bool {
+            guard let image, current.tasks.sharesStorage(with: image.snapshot.tasks),
+                  current.planItems.sharesStorage(with: image.snapshot.planItems),
+                  current.executionSegments.sharesStorage(with: image.snapshot.executionSegments) else {
+                return current == baseline
+            }
+            guard matches(current.tasks, baseline.tasks, image, Key.tasks),
+                  matches(current.planItems, baseline.planItems, image, Key.plans),
+                  matches(current.executionSegments, baseline.executionSegments, image, Key.executions) else { return false }
+            // Use the normal document comparison for all other fields, including future additions.
+            var checked = baseline
+            checked.tasks = current.tasks
+            checked.planItems = current.planItems
+            checked.executionSegments = current.executionSegments
+            return current == checked
+        }
+
+        private mutating func matches<Row: Equatable>(
+            _ rows: [Row], _ baseline: [Row], _ image: V2SnapshotImage, _ key: (Int) -> Key
+        ) -> Bool {
+            guard rows.count == baseline.count else { return false }
+            if rows.sharesStorage(with: baseline) { return true }
+            for start in stride(from: 0, to: rows.count, by: pageSize) {
+                let index = key(start)
+                guard let page = image.fields[index] else { return rows == baseline }
+                if equalPages[index] === page { continue }
+                let range = start..<min(start + pageSize, rows.count)
+                guard rows[range].elementsEqual(baseline[range]) else { return false }
+                equalPages[index] = page
+            }
+            return true
+        }
+    }
+
+    func hasSameTaskIDs(as previous: Self) -> Bool {
+        let rows = snapshot.tasks, old = previous.snapshot.tasks
+        guard rows.count == old.count else { return false }
+        if rows.sharesStorage(with: old) { return true }
+        for start in stride(from: 0, to: rows.count, by: Self.pageSize) {
+            if let page = fields[.tasks(start)], page === previous.fields[.tasks(start)] { continue }
+            for i in start..<min(start + Self.pageSize, rows.count) where rows[i].id != old[i].id {
+                return false
+            }
+        }
+        return true
+    }
+
     /// Reused pages have already been checked against the old rows. For any
     /// rewritten page, prove that every index still selects the same plan.
     func hasSamePlanSelection(as previous: Self) -> Bool {

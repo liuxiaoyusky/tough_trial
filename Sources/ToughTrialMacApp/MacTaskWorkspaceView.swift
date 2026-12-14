@@ -78,8 +78,7 @@ struct MacTaskWorkspaceView: View {
                                 .accessibilityIdentifier("mac.tasks.search")
                         }.padding(12).background(V2Theme.panel, in: RoundedRectangle(cornerRadius: 12))
                             .padding(.horizontal, 24).padding(.bottom, 18)
-                        // A retained macOS segmented picker can ignore clicks after the page is hidden.
-                        if lens == .list { listControls.id(isWorkspaceVisible) }
+                        if lens == .list { listControls }
                         Group {
                             if lens == .list {
                                 ScrollViewReader { proxy in
@@ -191,9 +190,10 @@ struct MacTaskWorkspaceView: View {
                 ForEach(V2TaskListSort.allCases, id: \.self) { Text($0.title).tag($0) }
             }.pickerStyle(.menu).fixedSize().accessibilityIdentifier("mac.tasks.sort")
             V2ActivityTagFilter(store: store, selection: $activityFilter)
+            // Recreate only the segmented picker. A retained control can ignore the first click on return.
             Picker("任务状态", selection: $listFilter) {
                 ForEach(V2TaskListFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-            }.pickerStyle(.segmented).accessibilityIdentifier("mac.tasks.filter")
+            }.pickerStyle(.segmented).accessibilityIdentifier("mac.tasks.filter").id(isWorkspaceVisible)
         }.padding(.horizontal, 24).padding(.bottom, 18)
     }
 
@@ -216,30 +216,61 @@ struct MacTaskWorkspaceView: View {
         }
     }
 
+    // Keep the retained list across page switches. A new projection, selection or query replaces the rows.
+    private struct ListInputs: Equatable {
+        let store: ObjectIdentifier
+        let workspace: ObjectIdentifier
+        let query: MacTaskSearch
+        let sort: V2TaskListSort
+        let filter: V2TaskListFilter
+        let activity: String
+        let held: [String: Date]
+        let selected: String?
+    }
+
     private func taskSections(_ records: [V2Task]) -> some View {
-        TimelineView(.periodic(from: .now, by: 60)) { timeline in
-            let started = store.dailyPresentationStartedTaskIDs
-            let activity = activityFilter
-            let visible = activity.isEmpty ? records : records.filter {
-                $0.status != .archived && V2ActivityTagFilter.matches($0, selection: activity)
-            }
-            let sections = V2TaskListPresentation.sections(tasks: visible, sort: listSort,
-                filter: listFilter, startedTaskIDs: started, heldUpdate: heldUpdate, now: timeline.date)
-            LazyVStack(alignment: .leading, spacing: 24) {
-                if sections.isEmpty && !visible.contains(where: { $0.status != .archived }) {
-                    ContentUnavailableView(search.isEmpty ? "给想做的事一个位置" : "没有匹配的任务", systemImage: "square.and.pencil")
-                } else if sections.isEmpty {
-                    ContentUnavailableView("暂无\(listFilter.title)的任务", systemImage: "line.3.horizontal.decrease",
-                        description: Text("试试切换到其他状态。"))
+        let inputs = ListInputs(store: ObjectIdentifier(store), workspace: ObjectIdentifier(workspace),
+                                query: MacTaskSearch(text: search, revision: store.taskPresentationRevision),
+                                sort: listSort, filter: listFilter, activity: activityFilter,
+                                held: heldUpdate, selected: selectedID)
+        return TaskSections(store: store, inputs: inputs, records: records) { task, started, date in
+            row(task, hasExecution: started, now: date)
+        }.equatable()
+    }
+
+    private struct TaskSections<Row: View>: View, Equatable {
+        @ObservedObject var store: V2AppStore
+        let inputs: ListInputs
+        let records: [V2Task]
+        let row: (V2Task, Bool, Date) -> Row
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.inputs == rhs.inputs }
+
+        var body: some View {
+            TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                let started = store.dailyPresentationStartedTaskIDs
+                let activity = inputs.activity
+                let visible = activity.isEmpty ? records : records.filter {
+                    $0.status != .archived && V2ActivityTagFilter.matches($0, selection: activity)
                 }
-                ForEach(sections) { section in
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        Text("\(section.id.title) · \(section.tasks.count)")
-                            .font(V2Theme.TypeRole.titleMedium).foregroundStyle(V2Theme.secondary)
-                            .accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier("mac.tasks.group.\(section.id.rawValue)")
-                        taskListRows(section.tasks, duplicates: store.engine.duplicateTaskIDs) { task in
-                            row(task, hasExecution: started.contains(task.id), now: timeline.date)
+                let sections = V2TaskListPresentation.sections(tasks: visible, sort: inputs.sort,
+                    filter: inputs.filter, startedTaskIDs: started, heldUpdate: inputs.held, now: timeline.date)
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    if sections.isEmpty && !visible.contains(where: { $0.status != .archived }) {
+                        ContentUnavailableView(inputs.query.text.isEmpty ? "给想做的事一个位置" : "没有匹配的任务", systemImage: "square.and.pencil")
+                    } else if sections.isEmpty {
+                        ContentUnavailableView("暂无\(inputs.filter.title)的任务", systemImage: "line.3.horizontal.decrease",
+                            description: Text("试试切换到其他状态。"))
+                    }
+                    ForEach(sections) { section in
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            Text("\(section.id.title) · \(section.tasks.count)")
+                                .font(V2Theme.TypeRole.titleMedium).foregroundStyle(V2Theme.secondary)
+                                .accessibilityAddTraits(.isHeader)
+                                .accessibilityIdentifier("mac.tasks.group.\(section.id.rawValue)")
+                            taskListRows(section.tasks, duplicates: store.engine.duplicateTaskIDs) { task in
+                                row(task, started.contains(task.id), timeline.date)
+                            }
                         }
                     }
                 }

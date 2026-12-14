@@ -44,6 +44,9 @@ public final class V2Engine {
         let priorImage = savedFile?.image
         try save(next, prepared: prepared)
         revision &+= 1
+        // A sync can replace only the baseline. Its result is independent of workspaceRevision.
+        scheduleChanges = nil
+        if captureSummary != nil && !next.sharesCaptureSyncInputs(with: snapshot) { captureSummary = nil }
         // Retain offsets only. Titles, times and completion states come from the new rows.
         let samePlanRows: Bool
         if snapshot.planItems.sharesStorage(with: next.planItems) {
@@ -61,7 +64,15 @@ public final class V2Engine {
             dailyTaskPlans = nil
         }
         if tasksOrPlansChanged {
-            if !snapshot.tasks.sameOrderedIDs(as: next.tasks, idAt: { $0[$1].id }) {
+            let sameTaskIDs: Bool
+            if let priorImage, let current = savedFile?.image,
+               priorImage.snapshot.tasks.sharesStorage(with: snapshot.tasks),
+               current.snapshot.tasks.sharesStorage(with: next.tasks) {
+                sameTaskIDs = current.hasSameTaskIDs(as: priorImage)
+            } else {
+                sameTaskIDs = snapshot.tasks.sameOrderedIDs(as: next.tasks, idAt: { $0[$1].id })
+            }
+            if !sameTaskIDs {
                 taskIdentityRevision &+= 1
                 positions = nil
             } else if !samePlanRows, positions != nil, !snapshot.planItems.sameOrderedIDs(as: next.planItems, idAt: { $0[$1].id }) {
@@ -86,11 +97,17 @@ public final class V2Engine {
         }
         let previous = snapshot.scheduleDocumentState?.github
         let current = next.scheduleDocumentState?.github
+        scheduleComparison.baselineChanged(from: previous?.baseline, to: current?.baseline)
         if previous?.location != current?.location || previous?.activeAttemptID != current?.activeAttemptID {
             scheduleSyncRevision &+= 1
         }
+        if snapshot.captureSyncState?.enabled != next.captureSyncState?.enabled
+            || snapshot.captureSyncState?.location != next.captureSyncState?.location {
+            captureBindingRevision &+= 1
+        }
         snapshot = next
     }
+    private var captureBindingRevision: UInt64 = 0
     // Detect a changed binding (A -> B -> A) or a completed attempt (idle -> active -> idle).
     private var scheduleSyncRevision: UInt64 = 0
     /// Local invalidation token. Only changes after a successful commit.
@@ -111,6 +128,33 @@ public final class V2Engine {
     // the current task/plan IDs, plan owners and execution references.
     var undoLinksValidated = false
     private var plansByTask: [String: [Int]]?
+
+    private var scheduleComparison = V2SnapshotImage.ScheduleComparison()
+    private var scheduleChanges: Bool?
+    private var captureSummary: V2CaptureSyncSummary?
+
+    public var hasLocalScheduleChanges: Bool {
+        commitLock.withLock {
+            if let scheduleChanges { return scheduleChanges }
+            guard let state = snapshot.scheduleDocumentState, let baseline = state.github?.baseline else { return true }
+            let changed = !scheduleComparison.matches(snapshot.scheduleDocument(using: state.document),
+                                                      baseline: baseline, image: savedFile?.image)
+            scheduleChanges = changed
+            return changed
+        }
+    }
+
+    private var currentCaptureSummary: V2CaptureSyncSummary {
+        commitLock.withLock {
+            if let captureSummary { return captureSummary }
+            let summary = V2CaptureSyncSummary(snapshot)
+            if snapshot.captureSyncState?.enabled == true { captureSummary = summary }
+            return summary
+        }
+    }
+
+    public var hasPendingCaptureChanges: Bool { currentCaptureSummary.pending }
+    public var captureSyncConflictCount: Int { currentCaptureSummary.conflictCount }
 
     var schedulePositions: V2SchedulePositions {
         commitLock.withLock {
@@ -314,6 +358,9 @@ public final class V2Engine {
         let now = Date()
         _ = engine.todayPresentation(date: now, now: now, calendar: .current)
         _ = engine.dailyTaskPresentation(at: now)
+        try Task.checkCancellation()
+        _ = engine.hasLocalScheduleChanges
+        _ = engine.currentCaptureSummary
         try Task.checkCancellation()
         return engine
     }
@@ -1313,6 +1360,48 @@ public final class V2Engine {
             if !finishIfCancelled { try Task.checkCancellation() }
             let changed = V2OutboxPolicy.enqueueChanges(from: initial, into: &next, at: Date())
             return (next, value, persist ? try V2SnapshotImage(next, reusing: previous) : nil, changed)
+        }
+    }
+
+    /// Capture synchronization is host maintenance. Retry only the local projection after
+    /// an edit, without repeating the network request or emitting new business commands.
+    @MainActor
+    func commitCaptureSync(
+        validate: @MainActor () throws -> Void,
+        _ mutation: @Sendable (inout V2AppSnapshot) throws -> V2CaptureSyncDocument
+    ) async throws -> V2CaptureSyncDocument {
+        let binding = commitLock.withLock { captureBindingRevision }
+        while true {
+            try Task.checkCancellation()
+            let (initial, version, previous) = commitLock.withLock { (snapshot, revision, savedFile?.image) }
+            let prepared = await Self.prepareCaptureCommit(initial, persist: store != nil, previous: previous, mutation)
+            try validate()
+            try Task.checkCancellation()
+            let published = try commitLock.withLock { () throws -> V2CaptureSyncDocument? in
+                guard binding == captureBindingRevision else { throw V2CaptureSyncError.staleLocation }
+                guard revision == version else { return nil }
+                let (next, document, image, summary) = try prepared.get()
+                try saveAndPublish(next, tasksOrPlansChanged: false, prepared: image)
+                captureSummary = summary
+                return document
+            }
+            if let published { return published }
+        }
+    }
+
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    private static func prepareCaptureCommit(
+        _ initial: V2AppSnapshot, persist: Bool, previous: V2SnapshotImage?,
+        _ mutation: @Sendable (inout V2AppSnapshot) throws -> V2CaptureSyncDocument
+    ) async -> Result<(V2AppSnapshot, V2CaptureSyncDocument, V2SnapshotImage?, V2CaptureSyncSummary), Error> {
+        Result {
+            var next = initial
+            let document = try mutation(&next)
+            try Task.checkCancellation()
+            let image = persist ? try V2SnapshotImage(next, reusing: previous) : nil
+            return (next, document, image, V2CaptureSyncSummary(next))
         }
     }
 

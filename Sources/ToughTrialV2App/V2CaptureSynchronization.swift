@@ -15,7 +15,7 @@ extension V2AppStore {
     var captureSyncStatus: V2ScheduleSyncStatus {
         guard let sync = engine.snapshot.captureSyncState, sync.enabled else { return .disabled }
         guard V2PluginStore.shared.enabled("sync") else { return .disabled }
-        let conflicts = sync.document.conflictedRecordIDs.count
+        let conflicts = engine.captureSyncConflictCount
         if conflicts > 0 { return .conflict(conflicts) }
         if captureSyncError != nil || sync.lastError != nil { return .failed }
         if isCaptureSyncing { return .syncing }
@@ -113,35 +113,40 @@ extension V2AppStore {
         let location = await client.location
         do {
             try checkCaptureSyncLocation(location, epoch: epoch)
-            let local = try engine.prepareCaptureSync()
+            let local = try await engine.prepareCaptureSync {
+                try self.checkCaptureSyncLocation(location, epoch: epoch)
+            }
+            try checkCaptureSyncLocation(location, epoch: epoch)
             try await client.verifyPrivateRepository()
             for attempt in 0..<3 {
                 try checkCaptureSyncLocation(location, epoch: epoch)
                 let revision = try await client.readManifest()
-                let remote = try revision.map { try V2CaptureSyncDocument.decode($0.data) }
-                let merged = try remote.map { try local.merged(with: $0) } ?? local
-                let bytes = try merged.encoded()
+                try checkCaptureSyncLocation(location, epoch: epoch)
+                let (merged, upload) = try await client.prepareManifest(revision, merging: local)
                 for asset in merged.assets {
                     try checkCaptureSyncLocation(location, epoch: epoch)
-                    if let data = try? captureSyncAssets.data(for: asset) {
+                    let available = await captureSyncAssets.localBytes(for: asset)
+                    try checkCaptureSyncLocation(location, epoch: epoch)
+                    if let data = available {
                         try await client.ensureAsset(data, sha256: asset.sha256)
                     } else {
                         guard let data = try await client.readAsset(sha256: asset.sha256) else {
                             throw V2CaptureError.assetUnavailable
                         }
                         try checkCaptureSyncLocation(location, epoch: epoch)
-                        _ = try captureSyncAssets.install(data: data, for: asset)
+                        try await captureSyncAssets.receive(data, for: asset)
                     }
                 }
                 try checkCaptureSyncLocation(location, epoch: epoch)
-                let remoteBytes = try remote?.encoded()
                 do {
-                    if remoteBytes != bytes {
-                        _ = try await client.writeManifest(bytes, expectedSHA: revision?.sha)
+                    if let upload {
+                        _ = try await client.writeManifest(upload, expectedSHA: revision?.sha)
                     }
                 } catch V2GitHubCaptureClientError.conflict where attempt < 2 { continue }
                 try checkCaptureSyncLocation(location, epoch: epoch)
-                _ = try engine.acceptCaptureSync(merged, location: location)
+                try await engine.acceptCaptureSync(merged, location: location) {
+                    try self.checkCaptureSyncLocation(location, epoch: epoch)
+                }
                 captureSyncMessage = engine.hasPendingCaptureChanges ? "本轮已同步，新修改正在等待下一轮。" : "原文与附件已同步。"
                 captureSynchronizationChanged()
                 return
@@ -160,14 +165,14 @@ extension V2AppStore {
 
     private func checkCaptureSyncLocation(_ location: V2GitHubScheduleLocation, epoch: Int) throws {
         try Task.checkCancellation()
-        guard epoch == captureSyncEpoch, V2PluginStore.shared.enabled("sync"), !isStoppingServices,
+        guard epoch == captureSyncEpoch, canWrite, V2PluginStore.shared.enabled("sync"), !isStoppingServices,
               let sync = engine.snapshot.captureSyncState, sync.enabled, sync.location == location else {
             throw V2CaptureSyncError.staleLocation
         }
     }
 
     private func recordCaptureSyncFailure(_ error: Error, location: V2GitHubScheduleLocation, epoch: Int) {
-        guard epoch == captureSyncEpoch, !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled,
+        guard epoch == captureSyncEpoch, canWrite, !isStoppingServices, !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled,
               V2PluginStore.shared.enabled("sync"), engine.snapshot.captureSyncState?.enabled == true,
               engine.snapshot.captureSyncState?.location == location else { return }
         captureSyncError = error.localizedDescription
@@ -177,7 +182,38 @@ extension V2AppStore {
     }
 
     private func captureSynchronizationChanged() {
-        refreshAfterCapture()
+        // Source sync never writes tasks or reflection entries. Only capture readers
+        // need to reload their records. The published sync fields refresh the badge.
         NotificationCenter.default.post(name: .v2CaptureSyncUpdated, object: self)
+    }
+}
+
+// Decode, validate and compare canonical bytes on the client's actor, away from the UI.
+private extension V2GitHubCaptureClient {
+    func prepareManifest(_ revision: V2GitHubCaptureRevision?, merging local: V2CaptureSyncDocument) throws
+        -> (V2CaptureSyncDocument, Data?) {
+        try Task.checkCancellation()
+        let remote = try revision.map { try V2CaptureSyncDocument.decode($0.data) }
+        let merged = try remote.map { try local.merged(with: $0) } ?? local
+        try Task.checkCancellation()
+        let bytes = try merged.encoded()
+        return (merged, try remote?.encoded() == bytes ? nil : bytes)
+    }
+}
+
+private extension V2CaptureAssetStore {
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    func localBytes(for asset: V2CaptureAsset) async -> Data? {
+        try? data(for: asset)
+    }
+
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    func receive(_ bytes: Data, for asset: V2CaptureAsset) async throws {
+        try Task.checkCancellation()
+        _ = try install(data: bytes, for: asset)
     }
 }

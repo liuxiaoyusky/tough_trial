@@ -48,7 +48,7 @@ public struct V2CaptureSyncNode: Codable, Equatable, Sendable, Identifiable {
 
     private static func digest(entry: V2CaptureEntry, parents: [String]) throws -> String {
         let bytes = try encodedBody(entry: entry, parents: parents)
-        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        return V2CaptureSyncDocument.sha256(bytes)
     }
 
     private static func encodedBody(entry: V2CaptureEntry, parents: [String]) throws -> Data {
@@ -84,7 +84,7 @@ public struct V2CaptureSyncDocument: Codable, Equatable, Sendable {
     public static func datasetID(for location: V2GitHubScheduleLocation) -> String {
         let identity = [location.owner.lowercased(), location.repository.lowercased(), location.branch, location.path]
             .joined(separator: "\n")
-        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        return sha256(Data(identity.utf8))
     }
 
     public func encoded() throws -> Data {
@@ -111,20 +111,28 @@ public struct V2CaptureSyncDocument: Codable, Equatable, Sendable {
     public var digest: String? { try? Self.sha256(encoded()) }
 
     public func heads(recordID: String) -> [V2CaptureSyncNode] {
-        let recordNodes = nodes.filter { $0.entry.id == recordID }
-        let parentIDs = Set(recordNodes.flatMap(\.parents))
-        return recordNodes.filter { !parentIDs.contains($0.id) }.sorted { $0.id < $1.id }
+        Self.heads(in: nodes.filter { $0.entry.id == recordID })
     }
 
-    public var conflictedRecordIDs: Set<String> {
-        Set(nodes.map(\.entry.id).filter { recordID in
-            let values = heads(recordID: recordID)
-            return values.count > 1 && Set(values.map(Self.contentFingerprint)).count > 1
-        })
+    private static func heads(in rows: [V2CaptureSyncNode]) -> [V2CaptureSyncNode] {
+        let parentIDs = Set(rows.flatMap(\.parents))
+        return rows.filter { !parentIDs.contains($0.id) }.sorted { $0.id < $1.id }
     }
+
+    fileprivate var headsByRecord: [String: [V2CaptureSyncNode]] {
+        Dictionary(grouping: nodes, by: \.entry.id).mapValues(Self.heads(in:))
+    }
+
+    private var conflictingHeads: [String: [V2CaptureSyncNode]] {
+        headsByRecord.filter { _, heads in
+            heads.count > 1 && Set(heads.map(Self.contentFingerprint)).count > 1
+        }
+    }
+
+    public var conflictedRecordIDs: Set<String> { Set(conflictingHeads.keys) }
 
     public var conflicts: [(recordID: String, heads: [V2CaptureSyncNode])] {
-        conflictedRecordIDs.sorted().map { ($0, heads(recordID: $0)) }
+        conflictingHeads.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
     }
 
     public func merged(with other: Self) throws -> Self {
@@ -205,13 +213,14 @@ public struct V2CaptureSyncDocument: Codable, Equatable, Sendable {
                 referencedAssets.insert(id)
             }
         }
+        let recordIDs = Set(nodes.map(\.entry.id))
         for receipt in imports {
             guard !receipt.id.isEmpty, receipt.id.count <= 512, !receipt.fingerprint.isEmpty,
                   receipt.fingerprint.count <= 256 else {
                 throw V2CaptureSyncError.invalidDocument
             }
             guard assetMap[receipt.fileAssetID] != nil,
-                  receipt.recordCaptureIDs.values.allSatisfy({ id in nodes.contains(where: { $0.entry.id == id }) }),
+                  receipt.recordCaptureIDs.values.allSatisfy(recordIDs.contains),
                   (receipt.reviewOnlyCaptureIDs ?? []).allSatisfy({ receipt.recordCaptureIDs.values.contains($0) }) else {
                 throw V2CaptureSyncError.invalidDocument
             }
@@ -221,11 +230,11 @@ public struct V2CaptureSyncDocument: Codable, Equatable, Sendable {
     }
 
     fileprivate mutating func addContentEquivalentMergeNodes() throws {
-        for recordID in Set(nodes.map(\.entry.id)) {
-            let heads = self.heads(recordID: recordID)
+        var nodeIDs = Set(nodes.map(\.id))
+        for heads in headsByRecord.values {
             guard heads.count > 1, Set(heads.map(Self.contentFingerprint)).count == 1 else { continue }
             let merge = try V2CaptureSyncNode(entry: heads[0].entry, parents: heads.map(\.id))
-            if !nodes.contains(where: { $0.id == merge.id }) { nodes.append(merge) }
+            if nodeIDs.insert(merge.id).inserted { nodes.append(merge) }
         }
     }
 
@@ -286,7 +295,18 @@ public struct V2CaptureSyncDocument: Codable, Equatable, Sendable {
     }
 
     private static func isHex(_ value: String) -> Bool { value.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) } }
-    fileprivate static func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+    private static let hex = Array("0123456789abcdef".utf8)
+
+    fileprivate static func sha256(_ data: Data) -> String {
+        var encoded = [UInt8]()
+        encoded.reserveCapacity(64)
+        for byte in SHA256.hash(data: data) {
+            encoded.append(hex[Int(byte >> 4)])
+            encoded.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: encoded, as: UTF8.self)
+    }
 }
 
 public struct V2CaptureSyncState: Codable, Equatable, Sendable {
@@ -305,22 +325,53 @@ public struct V2CaptureSyncState: Codable, Equatable, Sendable {
     }
 }
 
-public extension V2Engine {
-    var hasPendingCaptureChanges: Bool {
-        guard let state = snapshot.captureSyncState, state.enabled else { return false }
-        if state.document.digest != state.lastSyncedDocumentDigest { return true }
-        if snapshot.capture.entries.contains(where: { $0.revision > (state.exportedRevisions[$0.id] ?? 0) }) { return true }
+struct V2CaptureSyncSummary: Sendable {
+    let conflictCount: Int
+    let pending: Bool
+
+    init(_ snapshot: V2AppSnapshot) {
+        guard let state = snapshot.captureSyncState, state.enabled else {
+            conflictCount = 0
+            pending = false
+            return
+        }
+        conflictCount = state.document.conflictedRecordIDs.count
+        pending = Self.hasPending(state, capture: snapshot.capture)
+    }
+
+    private static func hasPending(_ state: V2CaptureSyncState, capture: V2CaptureState) -> Bool {
+        if capture.entries.contains(where: { $0.revision > (state.exportedRevisions[$0.id] ?? 0) }) { return true }
+        guard let digest = state.document.digest, digest == state.lastSyncedDocumentDigest else { return true }
         let referenced = Set(state.document.nodes.flatMap { $0.entry.blocks.compactMap(\.assetID) })
             .union(state.document.imports.map(\.fileAssetID))
-            .union((snapshot.capture.imports ?? []).map(\.fileAssetID))
+            .union((capture.imports ?? []).map(\.fileAssetID))
         if referenced != Set(state.document.assets.map(\.id)) { return true }
-        for local in snapshot.capture.imports ?? [] {
-            guard let synced = state.document.imports.first(where: { $0.id == local.id }),
+        let receipts = Dictionary(uniqueKeysWithValues: state.document.imports.map { ($0.id, $0) })
+        for local in capture.imports ?? [] {
+            guard let synced = receipts[local.id],
                   let merged = try? V2CaptureSyncDocument.merge(local, synced), merged == synced else { return true }
         }
         return false
     }
+}
 
+extension V2AppSnapshot {
+    // Only share a validated summary while the exact source arrays are still shared.
+    func sharesCaptureSyncInputs(with previous: Self) -> Bool {
+        guard let state = captureSyncState, let prior = previous.captureSyncState,
+              state.enabled, prior.enabled, state.location == prior.location else { return false }
+        let document = state.document, old = prior.document
+        return document.schemaVersion == old.schemaVersion && document.datasetID.utf8.elementsEqual(old.datasetID.utf8)
+            && document.nodes.sharesStorage(with: old.nodes) && document.assets.sharesStorage(with: old.assets)
+            && document.imports.sharesStorage(with: old.imports)
+            && capture.entries.sharesStorage(with: previous.capture.entries)
+            && (capture.imports ?? []).sharesStorage(with: previous.capture.imports ?? [])
+            && state.exportedRevisions == prior.exportedRevisions
+            && state.lastSyncedDocumentDigest == prior.lastSyncedDocumentDigest
+    }
+}
+
+public extension V2Engine {
     func setCaptureSyncEnabled(_ enabled: Bool, location: V2GitHubScheduleLocation) throws {
         let datasetID = V2CaptureSyncDocument.datasetID(for: location)
         try commitHost { snapshot in
@@ -337,97 +388,110 @@ public extension V2Engine {
 
     /// Captures pending local revisions before each request, so edits made during a previous transfer remain queued.
     func prepareCaptureSync() throws -> V2CaptureSyncDocument {
-        var result: V2CaptureSyncDocument?
-        try commitHost { snapshot in
-            guard var state = snapshot.captureSyncState, state.enabled else { throw V2CaptureSyncError.disabled }
-            var document = state.document
-            let grouped = Dictionary(grouping: snapshot.capture.entries, by: \.id)
-            for recordID in grouped.keys.sorted() {
-                let entries = grouped[recordID]!.sorted { $0.revision < $1.revision }
-                var exported = state.exportedRevisions[recordID] ?? 0
-                var parent = state.materializedHeads[recordID]
-                for entry in entries where entry.revision > exported {
-                    let node = try V2CaptureSyncNode(entry: entry, parents: parent.map { [$0] } ?? [])
-                    if !document.nodes.contains(where: { $0.id == node.id }) { document.nodes.append(node) }
-                    parent = node.id; exported = entry.revision
-                }
-                state.exportedRevisions[recordID] = exported
-                if let parent { state.materializedHeads[recordID] = parent }
+        try commitHost(Self.exportCaptureChanges)
+    }
+
+    @MainActor
+    func prepareCaptureSync(validate: @MainActor () throws -> Void) async throws -> V2CaptureSyncDocument {
+        try await commitCaptureSync(validate: validate, Self.exportCaptureChanges)
+    }
+
+    private static func appendPendingEntries(
+        _ entries: [V2CaptureEntry], to document: inout V2CaptureSyncDocument, state: inout V2CaptureSyncState
+    ) throws {
+        var nodeIDs = Set(document.nodes.map(\.id))
+        let grouped = Dictionary(grouping: entries, by: \.id)
+        for recordID in grouped.keys.sorted() {
+            let entries = grouped[recordID]!.sorted { $0.revision < $1.revision }
+            var exported = state.exportedRevisions[recordID] ?? 0
+            var parent = state.materializedHeads[recordID]
+            for entry in entries where entry.revision > exported {
+                let node = try V2CaptureSyncNode(entry: entry, parents: parent.map { [$0] } ?? [])
+                if nodeIDs.insert(node.id).inserted { document.nodes.append(node) }
+                parent = node.id; exported = entry.revision
             }
-            let entryIDs = Set(document.nodes.map { $0.entry.id })
-            let referenced = Set(document.nodes.flatMap { $0.entry.blocks.compactMap(\.assetID) })
-                .union((snapshot.capture.imports ?? []).map(\.fileAssetID))
-            for asset in snapshot.capture.assets where referenced.contains(asset.id) {
-                if let existing = document.assets.first(where: { $0.id == asset.id }), existing != asset {
-                    throw V2CaptureSyncError.assetCollision
-                }
-                if !document.assets.contains(where: { $0.id == asset.id }) { document.assets.append(asset) }
-            }
-            var localImports = snapshot.capture.imports ?? []
-            for receipt in localImports {
-                guard receipt.recordCaptureIDs.values.allSatisfy(entryIDs.contains) else { throw V2CaptureSyncError.invalidDocument }
-                if let existing = document.imports.first(where: { $0.id == receipt.id }) {
-                    document.imports[document.imports.firstIndex(where: { $0.id == receipt.id })!] = try V2CaptureSyncDocument.merge(existing, receipt)
-                } else { document.imports.append(receipt) }
-            }
-            // Pull remote-only import mappings into the local receipt without changing their source IDs.
-            for index in localImports.indices {
-                guard let remote = document.imports.first(where: { $0.id == localImports[index].id }) else { continue }
-                localImports[index] = try V2CaptureSyncDocument.merge(localImports[index], remote)
-            }
-            if !localImports.isEmpty { snapshot.capture.imports = localImports }
-            try document.addContentEquivalentMergeNodes()
-            try document.validate()
-            state.document = document; snapshot.captureSyncState = state; result = document
+            state.exportedRevisions[recordID] = exported
+            if let parent { state.materializedHeads[recordID] = parent }
         }
-        guard let result else { throw V2CaptureSyncError.invalidDocument }
-        return result
+    }
+
+    private static func exportCaptureChanges(_ snapshot: inout V2AppSnapshot) throws -> V2CaptureSyncDocument {
+        guard var state = snapshot.captureSyncState, state.enabled else { throw V2CaptureSyncError.disabled }
+        var document = state.document
+        try appendPendingEntries(snapshot.capture.entries, to: &document, state: &state)
+        let entryIDs = Set(document.nodes.map { $0.entry.id })
+        let referenced = Set(document.nodes.flatMap { $0.entry.blocks.compactMap(\.assetID) })
+            .union((snapshot.capture.imports ?? []).map(\.fileAssetID))
+        for asset in snapshot.capture.assets where referenced.contains(asset.id) {
+            if let existing = document.assets.first(where: { $0.id == asset.id }), existing != asset {
+                throw V2CaptureSyncError.assetCollision
+            }
+            if !document.assets.contains(where: { $0.id == asset.id }) { document.assets.append(asset) }
+        }
+        var localImports = snapshot.capture.imports ?? []
+        for receipt in localImports {
+            guard receipt.recordCaptureIDs.values.allSatisfy(entryIDs.contains) else { throw V2CaptureSyncError.invalidDocument }
+            if let existing = document.imports.first(where: { $0.id == receipt.id }) {
+                document.imports[document.imports.firstIndex(where: { $0.id == receipt.id })!] = try V2CaptureSyncDocument.merge(existing, receipt)
+            } else { document.imports.append(receipt) }
+        }
+        // Pull remote-only import mappings into the local receipt without changing their source IDs.
+        for index in localImports.indices {
+            guard let remote = document.imports.first(where: { $0.id == localImports[index].id }) else { continue }
+            localImports[index] = try V2CaptureSyncDocument.merge(localImports[index], remote)
+        }
+        if !localImports.isEmpty { snapshot.capture.imports = localImports }
+        try document.addContentEquivalentMergeNodes()
+        try document.validate()
+        state.document = document; snapshot.captureSyncState = state
+        return document
     }
 
     @discardableResult
     func acceptCaptureSync(_ incoming: V2CaptureSyncDocument, location: V2GitHubScheduleLocation, at date: Date = Date()) throws -> V2CaptureSyncDocument {
-        try incoming.validate()
-        var result: V2CaptureSyncDocument?
-        try commitHost { snapshot in
-            guard var state = snapshot.captureSyncState, state.enabled, state.location == location,
-                  incoming.datasetID == V2CaptureSyncDocument.datasetID(for: location) else { throw V2CaptureSyncError.staleLocation }
-            var local = state.document
-            // Include edits committed while network bytes were in flight.
-            let grouped = Dictionary(grouping: snapshot.capture.entries, by: \.id)
-            for recordID in grouped.keys.sorted() {
-                let entries = grouped[recordID]!.sorted { $0.revision < $1.revision }
-                var exported = state.exportedRevisions[recordID] ?? 0
-                var parent = state.materializedHeads[recordID]
-                for entry in entries where entry.revision > exported {
-                    let node = try V2CaptureSyncNode(entry: entry, parents: parent.map { [$0] } ?? [])
-                    if !local.nodes.contains(where: { $0.id == node.id }) { local.nodes.append(node) }
-                    parent = node.id; exported = entry.revision
-                }
-                state.exportedRevisions[recordID] = exported
-                if let parent { state.materializedHeads[recordID] = parent }
-            }
-            let referencedAssets = Set(local.nodes.flatMap { $0.entry.blocks.compactMap(\.assetID) })
-                .union(local.imports.map(\.fileAssetID))
-                .union(incoming.nodes.flatMap { $0.entry.blocks.compactMap(\.assetID) })
-                .union(incoming.imports.map(\.fileAssetID))
-                .union((snapshot.capture.imports ?? []).map(\.fileAssetID))
-            for asset in snapshot.capture.assets where referencedAssets.contains(asset.id) {
-                if let prior = local.assets.first(where: { $0.id == asset.id }), prior != asset { throw V2CaptureSyncError.assetCollision }
-                if !local.assets.contains(where: { $0.id == asset.id }) { local.assets.append(asset) }
-            }
-            for receipt in snapshot.capture.imports ?? [] {
-                if let index = local.imports.firstIndex(where: { $0.id == receipt.id }) {
-                    local.imports[index] = try V2CaptureSyncDocument.merge(local.imports[index], receipt)
-                } else { local.imports.append(receipt) }
-            }
-            let merged = try local.merged(with: incoming)
-            try Self.materialize(merged, into: &snapshot.capture, state: &state)
-            state.document = merged; state.lastSyncedDocumentDigest = incoming.digest
-            state.lastSyncedAt = date; state.lastError = nil
-            snapshot.captureSyncState = state; result = merged
+        try commitHost { try Self.receiveCaptureChanges(incoming, location: location, at: date, into: &$0) }
+    }
+
+    @MainActor
+    @discardableResult
+    func acceptCaptureSync(
+        _ incoming: V2CaptureSyncDocument, location: V2GitHubScheduleLocation, at date: Date = Date(),
+        validate: @MainActor () throws -> Void
+    ) async throws -> V2CaptureSyncDocument {
+        try await commitCaptureSync(validate: validate) {
+            try Self.receiveCaptureChanges(incoming, location: location, at: date, into: &$0)
         }
-        guard let result else { throw V2CaptureSyncError.invalidDocument }
-        return result
+    }
+
+    private static func receiveCaptureChanges(
+        _ incoming: V2CaptureSyncDocument, location: V2GitHubScheduleLocation, at date: Date, into snapshot: inout V2AppSnapshot
+    ) throws -> V2CaptureSyncDocument {
+        try incoming.validate()
+        guard var state = snapshot.captureSyncState, state.enabled, state.location == location,
+              incoming.datasetID == V2CaptureSyncDocument.datasetID(for: location) else { throw V2CaptureSyncError.staleLocation }
+        var local = state.document
+        // Include edits committed while network bytes were in flight.
+        try appendPendingEntries(snapshot.capture.entries, to: &local, state: &state)
+        let referencedAssets = Set(local.nodes.flatMap { $0.entry.blocks.compactMap(\.assetID) })
+            .union(local.imports.map(\.fileAssetID))
+            .union(incoming.nodes.flatMap { $0.entry.blocks.compactMap(\.assetID) })
+            .union(incoming.imports.map(\.fileAssetID))
+            .union((snapshot.capture.imports ?? []).map(\.fileAssetID))
+        for asset in snapshot.capture.assets where referencedAssets.contains(asset.id) {
+            if let prior = local.assets.first(where: { $0.id == asset.id }), prior != asset { throw V2CaptureSyncError.assetCollision }
+            if !local.assets.contains(where: { $0.id == asset.id }) { local.assets.append(asset) }
+        }
+        for receipt in snapshot.capture.imports ?? [] {
+            if let index = local.imports.firstIndex(where: { $0.id == receipt.id }) {
+                local.imports[index] = try V2CaptureSyncDocument.merge(local.imports[index], receipt)
+            } else { local.imports.append(receipt) }
+        }
+        let merged = try local.merged(with: incoming)
+        try Self.materialize(merged, into: &snapshot.capture, state: &state)
+        state.document = merged; state.lastSyncedDocumentDigest = incoming.digest
+        state.lastSyncedAt = date; state.lastError = nil
+        snapshot.captureSyncState = state
+        return merged
     }
 
     func failCaptureSync(message: String, location: V2GitHubScheduleLocation) throws {
@@ -456,25 +520,30 @@ public extension V2Engine {
     private static func materialize(_ document: V2CaptureSyncDocument, into capture: inout V2CaptureState,
                                     state: inout V2CaptureSyncState) throws {
         try document.validate()
-        var localEntries = Dictionary(grouping: capture.entries, by: \.id)
+        let localEntries = Dictionary(grouping: capture.entries, by: \.id)
+        guard Set(capture.assets.map(\.id)).count == capture.assets.count else { throw V2CaptureSyncError.assetCollision }
         var assets = Dictionary(uniqueKeysWithValues: capture.assets.map { ($0.id, $0) })
         for asset in document.assets {
             if let prior = assets[asset.id], prior != asset { throw V2CaptureSyncError.assetCollision }
             assets[asset.id] = asset
         }
         capture.assets = assets.values.sorted { $0.id < $1.id }
-        var imports = Dictionary(uniqueKeysWithValues: (capture.imports ?? []).map { ($0.id, $0) })
-        let materializedIDs = Set(document.nodes.map { $0.entry.id }.filter { document.heads(recordID: $0).count == 1 })
+        let localImports = capture.imports ?? []
+        guard Set(localImports.map(\.id)).count == localImports.count else { throw V2CaptureSyncError.importCollision }
+        var imports = Dictionary(uniqueKeysWithValues: localImports.map { ($0.id, $0) })
+        let byRecord = document.headsByRecord
+        let materializedIDs = Set(byRecord.compactMap { $0.value.count == 1 ? $0.key : nil })
         for receipt in document.imports {
             guard receipt.recordCaptureIDs.values.allSatisfy(materializedIDs.contains) else { continue }
             if let prior = imports[receipt.id] { imports[receipt.id] = try V2CaptureSyncDocument.merge(prior, receipt) }
             else { imports[receipt.id] = receipt }
         }
         capture.imports = imports.values.sorted { $0.id < $1.id }
-        for recordID in Set(document.nodes.map { $0.entry.id }).sorted() {
-            let heads = document.heads(recordID: recordID)
-            guard !heads.isEmpty else { continue }
-            guard Set(heads.map { Self.entryContent($0.entry) }).count == 1 || heads.count == 1 else {
+        let nodes = Dictionary(uniqueKeysWithValues: document.nodes.map { ($0.id, $0) })
+        var replacedIDs = Set<String>(), replacements = [V2CaptureEntry]()
+        for recordID in byRecord.keys.sorted() {
+            guard let heads = byRecord[recordID], !heads.isEmpty else { continue }
+            guard heads.count == 1 || Set(heads.map { Self.entryContent($0.entry) }).count == 1 else {
                 // Keep all immutable network branches; do not rewrite the local record until explicit resolution.
                 continue
             }
@@ -486,8 +555,8 @@ public extension V2Engine {
                 state.exportedRevisions[recordID] = max(state.exportedRevisions[recordID] ?? 0, localLatest?.revision ?? 0)
                 continue
             }
-            let chain = try Self.ancestry(to: selected, in: document)
             if rows.isEmpty {
+                let chain = try Self.ancestry(to: selected, in: nodes)
                 rows = chain.enumerated().map { index, node in
                     var projected = node.entry
                     projected.revision = index + 1
@@ -500,16 +569,18 @@ public extension V2Engine {
                 projected.revision = (rows.map(\.revision).max() ?? 0) + 1
                 rows.append(projected)
             }
-            capture.entries.removeAll { $0.id == recordID }
-            capture.entries.append(contentsOf: rows)
-            localEntries[recordID] = rows
+            replacedIDs.insert(recordID)
+            replacements.append(contentsOf: rows)
             state.materializedHeads[recordID] = selected.id
             state.exportedRevisions[recordID] = rows.map(\.revision).max() ?? 0
         }
+        if !replacedIDs.isEmpty {
+            capture.entries.removeAll { replacedIDs.contains($0.id) }
+            capture.entries.append(contentsOf: replacements)
+        }
     }
 
-    private static func ancestry(to head: V2CaptureSyncNode, in document: V2CaptureSyncDocument) throws -> [V2CaptureSyncNode] {
-        let nodes = Dictionary(uniqueKeysWithValues: document.nodes.map { ($0.id, $0) })
+    private static func ancestry(to head: V2CaptureSyncNode, in nodes: [String: V2CaptureSyncNode]) throws -> [V2CaptureSyncNode] {
         var result: [V2CaptureSyncNode] = [], visiting = Set<String>()
         func walk(_ node: V2CaptureSyncNode) throws {
             guard visiting.insert(node.id).inserted else { throw V2CaptureSyncError.invalidDocument }

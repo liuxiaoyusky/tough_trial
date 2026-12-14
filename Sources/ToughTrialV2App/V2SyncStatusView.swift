@@ -4,9 +4,7 @@ import ToughTrialV2Core
 extension V2AppStore {
     var scheduleSyncBusy: Bool { isScheduleSyncing || isPreparingScheduleSync }
     var scheduleSyncStatus: V2ScheduleSyncStatus {
-        let snapshot = engine.snapshot
-        let state = snapshot.scheduleDocumentState
-        return .resolve(github: state?.github, document: state.map { snapshot.scheduleDocument(using: $0.document) },
+        .resolve(github: engine.snapshot.scheduleDocumentState?.github, hasLocalChanges: engine.hasLocalScheduleChanges,
             enabled: V2PluginStore.shared.enabled("sync"), busy: scheduleSyncBusy, hasError: scheduleSyncError != nil)
     }
 }
@@ -46,16 +44,17 @@ struct V2SyncStatusButton: View {
     var body: some View {
         Button { presented = true } label: {
             TimelineView(.periodic(from: .now, by: 30)) { _ in
+                let status = store.combinedSyncStatus
                 HStack(spacing: 6) {
                     if store.scheduleSyncBusy || store.isCaptureSyncing { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                    else { Image(systemName: store.combinedSyncStatus.symbol) }
-                    Text(store.combinedSyncStatus.title)
-                    if store.combinedSyncStatus == .synced, let date = store.engine.snapshot.scheduleDocumentState?.github?.lastSyncedAt {
+                    else { Image(systemName: status.symbol) }
+                    Text(status.title)
+                    if status == .synced, let date = store.engine.snapshot.scheduleDocumentState?.github?.lastSyncedAt {
                         Text("· \(date.formatted(.relative(presentation: .numeric)))").lineLimit(1)
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(store.combinedSyncStatus.needsAttention ? V2Theme.orange : V2Theme.secondary)
+                .foregroundStyle(status.needsAttention ? V2Theme.orange : V2Theme.secondary)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }

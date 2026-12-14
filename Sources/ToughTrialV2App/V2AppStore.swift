@@ -1607,13 +1607,13 @@ final class V2AppStore: ObservableObject {
     private func loadRecallDay(_ date: Date, now: Date) {
         let day = calendar.startOfDay(for: date)
         recallDate = day
-        let evidence = engine.recallEvidence(date: recallDate, now: now, calendar: calendar)
+        let saved = engine.recallEntry(on: recallDate, calendar: calendar)
         recallCandidates = engine.recallReferenceCandidates(
             date: recallDate,
             now: now,
             calendar: calendar
         )
-        savedRecallEntry = evidence.savedEntry
+        savedRecallEntry = saved
 
         if let working = recallWorkingDrafts[day] {
             recallText = working.text
@@ -1625,20 +1625,20 @@ final class V2AppStore: ObservableObject {
             return
         }
 
-        recallText = evidence.savedEntry?.text ?? ""
+        recallText = saved?.text ?? ""
         let selectedIDs = Set(
             recallCandidates
                 .filter { candidate in
-                    guard let entry = evidence.savedEntry else { return false }
+                    guard let entry = saved else { return false }
                     return Self.references(candidate.references, areIncludedIn: entry)
                 }
                 .map(\.id)
         )
         selectedRecallCandidateIDs = selectedIDs
         let savedReferences = V2RecallReferences(
-            taskIDs: evidence.savedEntry?.referencedTaskIDs ?? [],
-            segmentIDs: evidence.savedEntry?.referencedSegmentIDs ?? [],
-            planItemIDs: evidence.savedEntry?.referencedPlanItemIDs ?? []
+            taskIDs: saved?.referencedTaskIDs ?? [],
+            segmentIDs: saved?.referencedSegmentIDs ?? [],
+            planItemIDs: saved?.referencedPlanItemIDs ?? []
         )
         baseRecallReferences = Self.subtract(
             savedReferences,

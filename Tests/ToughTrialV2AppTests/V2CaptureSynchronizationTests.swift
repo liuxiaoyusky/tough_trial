@@ -57,6 +57,8 @@ final class V2CaptureSynchronizationTests: XCTestCase {
         try receiver.setCaptureSyncEnabled(true, location: location)
         let store = app(receiver, directory: directory)
         let capture = V2CaptureStore(appStore: store, assetDirectory: directory.appendingPathComponent("capture-assets"))
+        let presentation = store.taskPresentationRevision
+        store.updateRecallText("同步期间保留的草稿")
         let client = V2GitHubCaptureClient(location: location, token: "fixture", transport: transport)
 
         await store.synchronizeCapture(using: client)
@@ -65,6 +67,9 @@ final class V2CaptureSynchronizationTests: XCTestCase {
         XCTAssertEqual(capture.state.latestEntries.first?.text, entry.text)
         XCTAssertEqual(try capture.assets.data(for: asset), bytes)
         XCTAssertEqual(receiver.snapshot.tasks, tasks)
+        XCTAssertEqual(store.taskPresentationRevision, presentation)
+        XCTAssertEqual(store.recallText, "同步期间保留的草稿")
+        XCTAssertTrue(store.isRecallDirty)
         let count = receiver.snapshot.capture.entries.count
         let writes = await transport.writes
 
@@ -72,6 +77,8 @@ final class V2CaptureSynchronizationTests: XCTestCase {
         XCTAssertNil(store.captureSyncError)
         XCTAssertEqual(receiver.snapshot.capture.entries.count, count)
         let afterWrites = await transport.writes
+        XCTAssertEqual(store.taskPresentationRevision, presentation)
+        XCTAssertEqual(store.recallText, "同步期间保留的草稿")
         XCTAssertEqual(afterWrites, writes)
         XCTAssertEqual(store.captureSyncStatus, .synced)
     }
