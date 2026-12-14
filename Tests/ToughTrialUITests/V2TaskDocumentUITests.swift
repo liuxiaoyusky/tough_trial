@@ -7,7 +7,7 @@ final class V2TaskDocumentUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launch()
-        app.tabBars.buttons["今天"].tap()
+        app.buttons["root.tab.today"].tap()
         app.buttons["today.quickAdd"].tap()
         let document = app.textViews["today.quickAdd.document"]
         XCTAssertTrue(document.waitForExistence(timeout: 3))
@@ -16,7 +16,7 @@ final class V2TaskDocumentUITests: XCTestCase {
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "document-task-with-body"; screenshot.lifetime = .keepAlways; add(screenshot)
         app.buttons["today.quickAdd.submit"].tap()
-        app.tabBars.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
         let task = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "整理旅行照片")).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 3)); task.tap()
         XCTAssertEqual(app.buttons["tasks.detail.title"].label, "整理旅行照片")
@@ -27,7 +27,7 @@ final class V2TaskDocumentUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launch()
-        app.tabBars.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
         app.buttons["tasks.capture.open"].tap()
         let document = app.textViews["tasks.capture.document"]
         XCTAssertTrue(document.waitForExistence(timeout: 3))
@@ -58,7 +58,7 @@ final class V2TaskDocumentUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launch()
-        app.tabBars.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
         app.buttons["tasks.capture.open"].tap()
         let document = app.textViews["tasks.capture.document"]
         XCTAssertTrue(document.waitForExistence(timeout: 3))

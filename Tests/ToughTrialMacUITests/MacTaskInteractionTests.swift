@@ -113,8 +113,13 @@ final class MacTaskInteractionTests: XCTestCase {
         let snapshot = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
         let tasks = snapshot["tasks"] as! [[String: Any]]
         let first = try XCTUnwrap(tasks.first { $0["id"] as? String == firstID })
-        let goal = try XCTUnwrap(tasks.first { $0["title"] as? String == "Goal" })
-        XCTAssertEqual(first["parentID"] as? String, goal["id"] as? String)
+        let original = try XCTUnwrap(tasks.first { $0["title"] as? String == "Goal" })
+        let newGoal = try XCTUnwrap(tasks.first { $0["title"] as? String == "New goal" })
+        let newGoalID = try XCTUnwrap(newGoal["id"] as? String)
+        XCTAssertNotEqual(try XCTUnwrap(original["id"] as? String), newGoalID)
+        XCTAssertNil(original["parentID"])
+        XCTAssertNil(newGoal["parentID"])
+        XCTAssertEqual(first["parentID"] as? String, newGoalID)
         XCTAssertEqual(first["status"] as? String, "notStarted")
         XCTAssertEqual(tasks.first { $0["title"] as? String == "Second" }?["status"] as? String, "done")
         XCTAssertEqual((snapshot["planItems"] as! [[String: Any]]).filter { $0["taskID"] as? String == firstID && $0["status"] as? String != "canceled" }.count, 1)

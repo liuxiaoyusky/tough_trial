@@ -52,6 +52,8 @@ public final class V2Engine {
     public private(set) var revision: UInt64 = 0
 
     private let store: V2JSONSnapshotStore?
+    private var savedFile: V2JSONSnapshotStore.SavedFile?
+    private var injectedBaseline: V2AppSnapshot?
     private let commitLock = NSRecursiveLock()
     public var moduleRuntime: V2ModuleRuntime
     /// Host integration hook for trace projection. It is called only after a
@@ -69,12 +71,16 @@ public final class V2Engine {
         self.moduleRuntime = moduleRuntime
         self.snapshot = reconcileExecutions ? Self.reconcilingOpenExecutions(in: snapshot) : snapshot
         self.store = store
+        self.injectedBaseline = store == nil ? nil : snapshot
         self.onCommandCommitted = onCommandCommitted
     }
 
     public static func load(from store: V2JSONSnapshotStore) throws -> V2Engine {
-        let snapshot = try store.loadOrCreateEmpty()
-        return V2Engine(snapshot: snapshot, store: store)
+        let file = try store.openForEditing()
+        let engine = V2Engine(snapshot: file.image.snapshot, store: store)
+        engine.savedFile = file
+        engine.injectedBaseline = nil
+        return engine
     }
 
     @discardableResult
@@ -732,7 +738,15 @@ public final class V2Engine {
     }
 
     public func persist() throws {
-        try store?.save(snapshot)
+        try commitLock.withLock { try save(snapshot) }
+    }
+
+    private func save(_ next: V2AppSnapshot, prepared: V2SnapshotImage? = nil) throws {
+        guard let store else { return }
+        let image = try prepared ?? V2SnapshotImage(next, reusing: savedFile?.image)
+        // Reconciliation can change task status before the first disk write.
+        savedFile = try store.commit(image, replacing: savedFile, expected: injectedBaseline ?? snapshot)
+        injectedBaseline = nil
     }
 
     /// Execute a registered, bounded read projection for host and assistant
@@ -1015,7 +1029,7 @@ public final class V2Engine {
         let result = try mutation(&next)
         try moduleRuntime.requireCommand(commandID, modules: modules)
         V2OutboxPolicy.enqueueChanges(from: snapshot, into: &next, at: Date())
-        try store?.save(next)
+        try save(next)
         snapshot = next
         onCommandCommitted?(descriptor)
         return result
@@ -1036,8 +1050,9 @@ public final class V2Engine {
             // A confirmed upload or failure still needs local bookkeeping after polling stops.
             // The module, binding and attempt guards apply even in that case.
             if !finishIfCancelled { try Task.checkCancellation() }
-            let (initial, version) = commitLock.withLock { (snapshot, revision) }
-            let prepared = await Self.prepareSync(initial, store: store, finishIfCancelled: finishIfCancelled, mutation)
+            let (initial, version, previous) = commitLock.withLock { (snapshot, revision, savedFile?.image) }
+            let prepared = await Self.prepareSync(initial, persist: store != nil, previous: previous,
+                                                  finishIfCancelled: finishIfCancelled, mutation)
             try validate()
             if !finishIfCancelled { try Task.checkCancellation() }
             let published = try commitLock.withLock { () throws -> Value? in
@@ -1048,11 +1063,11 @@ public final class V2Engine {
                 try runtime.requireCommand(commandID, modules: ["core.sync"])
                 // Discard stale errors as well as stale data. Reuse the network response.
                 guard revision == version else { return nil }
-                let (next, value, bytes) = try prepared.get()
+                let (next, value, image) = try prepared.get()
                 guard let descriptor = runtime.commandDescriptor(commandID) else {
                     throw V2ModuleRuntimeError.commandNotRegistered(commandID)
                 }
-                if let bytes { try store?.writeEncodedSnapshot(bytes) }
+                try save(next, prepared: image)
                 snapshot = next
                 onCommandCommitted?(descriptor)
                 return .some(value)
@@ -1065,15 +1080,15 @@ public final class V2Engine {
     @concurrent
     #endif
     private static func prepareSync<Value: Sendable>(
-        _ initial: V2AppSnapshot, store: V2JSONSnapshotStore?, finishIfCancelled: Bool,
+        _ initial: V2AppSnapshot, persist: Bool, previous: V2SnapshotImage?, finishIfCancelled: Bool,
         _ mutation: @Sendable (inout V2AppSnapshot) throws -> Value
-    ) async -> Result<(V2AppSnapshot, Value, Data?), Error> {
+    ) async -> Result<(V2AppSnapshot, Value, V2SnapshotImage?), Error> {
         Result {
             var next = initial
             let value = try mutation(&next)
             if !finishIfCancelled { try Task.checkCancellation() }
             V2OutboxPolicy.enqueueChanges(from: initial, into: &next, at: Date())
-            return (next, value, try store?.encodeSnapshot(next))
+            return (next, value, persist ? try V2SnapshotImage(next, reusing: previous) : nil)
         }
     }
 
@@ -1087,7 +1102,7 @@ public final class V2Engine {
         commitLock.lock(); defer { commitLock.unlock() }
         var next = snapshot
         let result = try mutation(&next)
-        try store?.save(next)
+        try save(next)
         snapshot = next
         return result
     }

@@ -21,6 +21,34 @@ public struct V2ScheduleDocumentState: Codable, Equatable, Sendable {
     public var github: V2ScheduleGitHubState?
 
     public init(document: V2ScheduleDocument) { self.document = document }
+
+    private enum CodingKeys: String, CodingKey {
+        case document, fileBaseline, bookmark, fileName, lastFileReadAt, lastFileWriteAt, versions, github
+    }
+
+    struct CurrentFields: Encodable {
+        let state: V2ScheduleDocumentState
+
+        func encode(to encoder: Encoder) throws {
+            try state.encode(to: encoder, includeVersions: false)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try encode(to: encoder, includeVersions: true)
+    }
+
+    private func encode(to encoder: Encoder, includeVersions: Bool) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(document, forKey: .document)
+        try fields.encodeIfPresent(fileBaseline, forKey: .fileBaseline)
+        try fields.encodeIfPresent(bookmark, forKey: .bookmark)
+        try fields.encodeIfPresent(fileName, forKey: .fileName)
+        try fields.encodeIfPresent(lastFileReadAt, forKey: .lastFileReadAt)
+        try fields.encodeIfPresent(lastFileWriteAt, forKey: .lastFileWriteAt)
+        if includeVersions { try fields.encode(versions, forKey: .versions) }
+        try fields.encodeIfPresent(github, forKey: .github)
+    }
 }
 
 public enum V2ScheduleDocumentError: Error, Equatable, LocalizedError, Sendable {

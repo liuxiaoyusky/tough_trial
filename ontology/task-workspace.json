@@ -149,6 +149,15 @@
       }
     },
     {
+      "id": "code.engine.save",
+      "type": "symbol",
+      "label": "准备本次快照与上次保存的文件版本",
+      "binding": {
+        "path": "Sources/ToughTrialV2Core/V2Engine.swift",
+        "symbol": "V2Engine.save(_:prepared:)"
+      }
+    },
+    {
       "id": "code.engine.load",
       "type": "symbol",
       "label": "启动加载",
@@ -160,19 +169,28 @@
     {
       "id": "code.store.save",
       "type": "symbol",
-      "label": "JSON 快照原子写入",
+      "label": "检查 JSON 快照是否仍然可写",
       "binding": {
         "path": "Sources/ToughTrialV2Core/V2JSONSnapshotStore.swift",
-        "symbol": "V2JSONSnapshotStore.save(_:fileManager:)"
+        "symbol": "V2JSONSnapshotStore.commit(_:replacing:expected:)"
+      }
+    },
+    {
+      "id": "code.store.publish",
+      "type": "symbol",
+      "label": "写入暂存文件并原子替换 JSON 快照",
+      "binding": {
+        "path": "Sources/ToughTrialV2Core/V2JSONSnapshotStore.swift",
+        "symbol": "V2JSONSnapshotStore.publish(_:replacing:current:)"
       }
     },
     {
       "id": "code.store.load",
       "type": "symbol",
-      "label": "JSON 快照读取与迁移",
+      "label": "解码完整快照并保留可复用的日程原文",
       "binding": {
-        "path": "Sources/ToughTrialV2Core/V2JSONSnapshotStore.swift",
-        "symbol": "V2JSONSnapshotStore.load(fileManager:)"
+        "path": "Sources/ToughTrialV2Core/V2SnapshotImage.swift",
+        "symbol": "V2SnapshotImage.read(_:)"
       }
     },
     {
@@ -223,10 +241,10 @@
     {
       "id": "code.store.loadOrCreate",
       "type": "symbol",
-      "label": "加载现有快照或首次建立空数据",
+      "label": "打开或迁移现有快照，首次启动时建立空数据",
       "binding": {
         "path": "Sources/ToughTrialV2Core/V2JSONSnapshotStore.swift",
-        "symbol": "V2JSONSnapshotStore.loadOrCreateEmpty(fileManager:)"
+        "symbol": "V2JSONSnapshotStore.openForEditing(fileManager:)"
       }
     },
     {
@@ -538,10 +556,24 @@
     },
     {
       "from": "code.engine.commit",
+      "to": "code.engine.save",
+      "relation": "invokes",
+      "provenance": "source_review",
+      "evidence": "Sources/ToughTrialV2Core/V2Engine.swift"
+    },
+    {
+      "from": "code.engine.save",
       "to": "code.store.save",
       "relation": "invokes",
       "provenance": "source_review",
       "evidence": "Sources/ToughTrialV2Core/V2Engine.swift"
+    },
+    {
+      "from": "code.store.save",
+      "to": "code.store.publish",
+      "relation": "invokes",
+      "provenance": "source_review",
+      "evidence": "Sources/ToughTrialV2Core/V2JSONSnapshotStore.swift"
     },
     {
       "from": "code.engine.load",

@@ -211,7 +211,9 @@ iOS / macOS 分别生成对应构建索引，合并时保留平台条件。发�
   → V2AppStore.editTask(_:title:note:classification:at:)
   → V2Engine.updateTaskClassification(id:title:note:classification:expectedTask:at:)
   → V2Engine.commit(modules:commandID:_:)
-  → V2JSONSnapshotStore.save(_:fileManager:)
+  → V2Engine.save(_:prepared:)
+  → V2JSONSnapshotStore.commit(_:replacing:expected:)
+  → V2JSONSnapshotStore.publish(_:replacing:current:)
   → 返回成功后 refreshProjection(at:) 更新页面
 ```
 

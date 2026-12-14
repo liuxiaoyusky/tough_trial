@@ -779,18 +779,26 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
     }
 
     public func encode(to encoder: Encoder) throws {
+        try encode(to: encoder, includeCollections: true)
+    }
+
+    /// The local writer streams these large collections separately in the same JSON object.
+    struct RemainingFields: Encodable {
+        let snapshot: V2AppSnapshot
+
+        func encode(to encoder: Encoder) throws {
+            try snapshot.encode(to: encoder, includeCollections: false)
+        }
+    }
+
+    private func encode(to encoder: Encoder, includeCollections: Bool) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(taskContexts, forKey: .taskContexts)
-        try container.encode(tasks, forKey: .tasks)
         try container.encode(planDrafts, forKey: .planDrafts)
         try container.encode(planItems, forKey: .planItems)
-        try container.encode(executionSegments, forKey: .executionSegments)
         try container.encode(recallEntries, forKey: .recallEntries)
         try container.encode(dreamingSuggestions, forKey: .dreamingSuggestions)
-        try container.encode(scheduleReceipts, forKey: .scheduleReceipts)
-        try container.encode(capture, forKey: .capture)
-        try container.encodeIfPresent(captureSyncState, forKey: .captureSyncState)
         try container.encode(outbox, forKey: .outbox)
         try container.encode(extensionFields, forKey: .extensionFields)
         try container.encode(toolOperations, forKey: .toolOperations)
@@ -799,6 +807,12 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         try container.encode(recurringRules, forKey: .recurringRules)
         try container.encode(explorationQuestions, forKey: .explorationQuestions)
         try container.encode(explorationLegacyMigrationCompleted, forKey: .explorationLegacyMigrationCompleted)
+        guard includeCollections else { return }
+        try container.encode(tasks, forKey: .tasks)
+        try container.encode(executionSegments, forKey: .executionSegments)
+        try container.encode(scheduleReceipts, forKey: .scheduleReceipts)
+        try container.encode(capture, forKey: .capture)
+        try container.encodeIfPresent(captureSyncState, forKey: .captureSyncState)
         try container.encodeIfPresent(scheduleDocumentState, forKey: .scheduleDocumentState)
     }
 
