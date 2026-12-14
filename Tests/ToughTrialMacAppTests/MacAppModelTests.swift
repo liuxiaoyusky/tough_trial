@@ -38,6 +38,23 @@ final class MacAppModelTests: XCTestCase {
         XCTAssertEqual(fresh, [other])
     }
 
+    func testWorkspaceStartsAtThePostMigrationRevision() throws {
+        let dir = try directory()
+        var history = V2AppSnapshot.empty
+        history.explorationLegacyMigrationCompleted = false
+        history.tasks = [V2Task(id: "existing", title: "原有任务", createdAt: .now, updatedAt: .now)]
+        try V2JSONSnapshotStore(fileURL: dir.appendingPathComponent("v2-snapshot.json")).save(history)
+        let model = try MacAppModel(directory: dir)
+        defer { model.store.activityClassifier.cancel() }
+        XCTAssertTrue(model.workspace.engine.snapshot.explorationLegacyMigrationCompleted)
+        XCTAssertEqual(model.workspace.displayedTask(id: "existing")?.title, "原有任务")
+        var publications = 0
+        let observer = model.workspace.$tasks.dropFirst().sink { _ in publications += 1 }
+        defer { observer.cancel() }
+        model.workspace.refresh()
+        XCTAssertEqual(publications, 0, "Opening completed the migration before the first list appeared")
+    }
+
     func testAsyncOpeningSharesTheLoadedEngineAndRestoresTheEditorDraft() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

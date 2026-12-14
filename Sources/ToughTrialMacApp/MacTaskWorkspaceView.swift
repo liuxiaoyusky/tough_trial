@@ -190,10 +190,12 @@ struct MacTaskWorkspaceView: View {
                 ForEach(V2TaskListSort.allCases, id: \.self) { Text($0.title).tag($0) }
             }.pickerStyle(.menu).fixedSize().accessibilityIdentifier("mac.tasks.sort")
             V2ActivityTagFilter(store: store, selection: $activityFilter)
-            // Recreate only the segmented picker. A retained control can ignore the first click on return.
-            Picker("任务状态", selection: $listFilter) {
-                ForEach(V2TaskListFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-            }.pickerStyle(.segmented).accessibilityIdentifier("mac.tasks.filter").id(isWorkspaceVisible)
+            // A retained segmented picker can ignore the first click on return.
+            if isWorkspaceVisible {
+                Picker("任务状态", selection: $listFilter) {
+                    ForEach(V2TaskListFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.pickerStyle(.segmented).accessibilityIdentifier("mac.tasks.filter")
+            }
         }.padding(.horizontal, 24).padding(.bottom, 18)
     }
 

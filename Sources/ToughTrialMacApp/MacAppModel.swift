@@ -52,6 +52,8 @@ final class MacAppModel: ObservableObject {
         assistant = V2AssistantStore(dependencies: store.makeAssistantDependencies(),
             persistence: V2AssistantWorkspacePersistence(store: V2AgentWorkspaceJSONStore(fileURL: directory.appendingPathComponent("assistant.json"))),
             archive: V2AssistantArchive(rootURL: directory.appendingPathComponent("assistant-context")))
+        // The store can migrate history or create today's plans before this observer is attached.
+        workspace.refresh()
         let previous = workspace.engine.onCommandCommitted
         workspace.engine.onCommandCommitted = { [weak self] command in
             previous?(command)
