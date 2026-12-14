@@ -51,8 +51,15 @@ struct V2RecallView: View {
                 ZStack(alignment: .topTrailing) {
                     HStack(alignment: .top, spacing: 14) {
                         if !store.state.isRecallFullscreen {
-                            dateRail
-                                .frame(width: 48)
+                            ScrollView {
+                                VStack(spacing: 16) {
+                                    dateRail
+                                    V2AchievementButton(store: store)
+                                }
+                            }
+                            .scrollIndicators(.hidden)
+                            .scrollBounceBehavior(.basedOnSize)
+                            .frame(width: 48)
                         }
 
                         editor
@@ -705,11 +712,11 @@ private struct V2RecallTextEditor: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
-            parent.isFocused = true
+            if !parent.isFocused { parent.isFocused = true }
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            parent.isFocused = false
+            if parent.isFocused { parent.isFocused = false }
         }
 
         func textViewDidChange(_ textView: UITextView) {

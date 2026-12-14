@@ -114,8 +114,8 @@ private struct V2PencilCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PKCanvasView {
         let canvas = PKCanvasView()
-        canvas.delegate = context.coordinator
         canvas.drawing = drawing
+        canvas.delegate = context.coordinator
         canvas.drawingPolicy = Self.drawingPolicy
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
@@ -176,6 +176,7 @@ private struct V2PencilCanvas: UIViewRepresentable {
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            guard canvasView.drawing != drawing.wrappedValue else { return }
             drawing.wrappedValue = canvasView.drawing
             canvasView.accessibilityValue =
                 canvasView.drawing.strokes.isEmpty ? "空白" : "已有笔迹"

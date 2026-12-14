@@ -726,6 +726,8 @@ final class ToughTrialUITests: XCTestCase {
 
         let canvas = app.descendants(matching: .any)["recall.handwritingCanvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["未保存"].exists)
+        XCTAssertFalse(app.buttons["recall.complete"].isEnabled)
 
         let strokeStart = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.28))
         let strokeEnd = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.36))

@@ -187,6 +187,7 @@ struct MacRecallView: View {
                     if store.isRecallDirty && !store.saveRecall() { return }
                     store.selectRecallDate(date); feedback = nil
                 }), displayedComponents: .date).labelsHidden().frame(width: 150)
+                V2AchievementButton(store: store)
                 Button("时间投入", systemImage: "chart.bar") { showsActivityTime = true }
                     .accessibilityIdentifier("recall.activityTime")
                 Button("保存回想") { feedback = store.saveRecall() ? "已保存到本机" : store.errorMessage }

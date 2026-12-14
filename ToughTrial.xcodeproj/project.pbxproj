@@ -12,6 +12,7 @@
 		02C3D55CE91517DFFC4F2AC4 /* V2MarkdownDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFD09ED5D607C394916AD4D1 /* V2MarkdownDocument.swift */; };
 		038EA4B2D70DCD91140E3E6C /* ToughTrialAzureDeviceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 170451814D74D022EB236EB5 /* ToughTrialAzureDeviceTests.swift */; };
 		040154CA46BF067B2FDEF95B /* V2TaskEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED206199EEA0211EA7E31690 /* V2TaskEditor.swift */; };
+		0414B0A9D92B234D9B4A60EB /* V2AchievementUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 067FADDA26DCBD655823C95D /* V2AchievementUITests.swift */; };
 		047EE1925B68993B1689A162 /* V2ClockAlarmService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9674419D9593C276357B0294 /* V2ClockAlarmService.swift */; };
 		049D979F376A41131F8218E9 /* V2CaptureSynchronization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F3E504B2AB7FBE7B7F2C4E2 /* V2CaptureSynchronization.swift */; };
 		05F91E940E8C8456F0F74344 /* V2ClockAlarmService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9674419D9593C276357B0294 /* V2ClockAlarmService.swift */; };
@@ -33,6 +34,7 @@
 		0F8AEA723A49AE691BF2462D /* V2TaskTimeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F34993961036C6FC5F9841CF /* V2TaskTimeView.swift */; };
 		118857D4F25793655F4F561C /* V2TasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69542D08D6797F0653E8B04 /* V2TasksView.swift */; };
 		136094CDE7FFD99322D6699E /* V2AppleSpeechTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD5762D0FA2405E67AEC7C40 /* V2AppleSpeechTranscriber.swift */; };
+		1424ACE770EF6785EE4BF833 /* V2AchievementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E457DE856B13E4FE761DD4D /* V2AchievementView.swift */; };
 		14C4156EF485BE7A26CEF24F /* V2CaptureReadingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 790F55AAB3388CB73EF5268E /* V2CaptureReadingTests.swift */; };
 		1505D62B82988530FAD3CA6D /* V2TranscriptionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C07F2133441D84DE2CD5A71 /* V2TranscriptionStore.swift */; };
 		15314799A436E36CED8BA418 /* V2ZenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD88E1F61150B984C4116B93 /* V2ZenView.swift */; };
@@ -140,6 +142,7 @@
 		637855CF40AB79C68E04233D /* ToughTrialGitHubSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D432E395E0EF7D5E5F38D6E2 /* ToughTrialGitHubSyncTests.swift */; };
 		653B167A9A5FD4BFECF96609 /* V2RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95F8A39501533A9884AFF851 /* V2RootView.swift */; };
 		6554E0D49A0E4BCF058BD9B9 /* V2GitHubFlowUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0052A9525FBBD65F41E881D2 /* V2GitHubFlowUITestFixture.swift */; };
+		660B53554C371E871484BBDA /* V2AchievementUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 067FADDA26DCBD655823C95D /* V2AchievementUITests.swift */; };
 		6647623C038181B2D8C22546 /* V2ExternalImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1F814965CA35DA37C430E6 /* V2ExternalImportView.swift */; };
 		6648B05CEE6A6F16A92E0788 /* V2RecurringRulesUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 707C10EAD03C65B510AF9C6C /* V2RecurringRulesUITestFixture.swift */; };
 		66801BF952F112BCABE80C5F /* V2ReleaseScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF980FD15E09850F4BAB339 /* V2ReleaseScope.swift */; };
@@ -234,6 +237,7 @@
 		A47555AE74C1F124AFB10CFD /* V2FinanceForms.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08AA8B43B6C46B79E81085FE /* V2FinanceForms.swift */; };
 		A4BA67608C46DC3C6B3A9BEB /* V2PluginRuntimeIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 181D731ECEDA5A637DF03FAD /* V2PluginRuntimeIntegrationTests.swift */; };
 		A568A1846462E4948F34EB8C /* ToughTrialScheduleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3147535FB8BEB4768B3CCCCE /* ToughTrialScheduleTests.swift */; };
+		A5B68E30951F867791DCFCA3 /* V2AchievementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E457DE856B13E4FE761DD4D /* V2AchievementView.swift */; };
 		A6A7F88EEF84B2DAEAEDA0FA /* V2PlanRemindersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE7AE2855908339E9B7E9629 /* V2PlanRemindersView.swift */; };
 		A6D02F22C55B6390584490BB /* V2PluginPackageStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9FD295CFCEBB2AD672FA8FE /* V2PluginPackageStoreTests.swift */; };
 		A73A1FCC3E5FAACF61EB1731 /* V2AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89126F3A1AF89FAE9F43D45C /* V2AppStore.swift */; };
@@ -424,11 +428,13 @@
 		04BBA99200060057C734C0E3 /* V2InvertedTaskTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2InvertedTaskTreeView.swift; sourceTree = "<group>"; };
 		04C798430011EA89F010E00F /* V2AppStoreExploration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2AppStoreExploration.swift; sourceTree = "<group>"; };
 		05DA58DC48706C78281E0A04 /* V2AssistantMessageSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2AssistantMessageSelection.swift; sourceTree = "<group>"; };
+		067FADDA26DCBD655823C95D /* V2AchievementUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2AchievementUITests.swift; sourceTree = "<group>"; };
 		069DD35F3B30F38A9838301F /* V2ExecutionCorrectionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2ExecutionCorrectionUITests.swift; sourceTree = "<group>"; };
 		08AA8B43B6C46B79E81085FE /* V2FinanceForms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2FinanceForms.swift; sourceTree = "<group>"; };
 		0AD234EE4721F16CE3DE5A08 /* V2AssistantTurnLoop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2AssistantTurnLoop.swift; sourceTree = "<group>"; };
 		0BF1C8922FF3740F2CFD96A2 /* V2SpeechSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2SpeechSettingsView.swift; sourceTree = "<group>"; };
 		0D8B4C61CFE5CE5B98B3AE0B /* V2AssistantContextStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2AssistantContextStore.swift; sourceTree = "<group>"; };
+		0E457DE856B13E4FE761DD4D /* V2AchievementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2AchievementView.swift; sourceTree = "<group>"; };
 		0E6A85B953D563AC1A9C0C64 /* V2Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2Components.swift; sourceTree = "<group>"; };
 		0EC88CE3C0EB8E328CF6A73C /* V2TaskClassificationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2TaskClassificationUITests.swift; sourceTree = "<group>"; };
 		1078D7A03A886035FB2B5052 /* V2TaskDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2TaskDocumentTests.swift; sourceTree = "<group>"; };
@@ -741,6 +747,7 @@
 				ADF0A49BEAB6A85EBF31EF2D /* Info.plist */,
 				CD8A7E285B1F9AA0212D3E3B /* PrivacyInfo.xcprivacy */,
 				232C6C7CC9BEE3D729AAA003 /* ToughTrialV2App.swift */,
+				0E457DE856B13E4FE761DD4D /* V2AchievementView.swift */,
 				D6CB1F8509250923065A61B8 /* V2ActivityClassificationModel.swift */,
 				5A9317C7275089B9DBB4AB15 /* V2ActivityTagViews.swift */,
 				49B937C71A31D6199D096024 /* V2ActivityTimeView.swift */,
@@ -972,6 +979,7 @@
 		A4526986DEC6693EAC8A0750 /* ToughTrialSyncUITests */ = {
 			isa = PBXGroup;
 			children = (
+				067FADDA26DCBD655823C95D /* V2AchievementUITests.swift */,
 				2BD76B9496C22543521006D1 /* V2CaptureSyncUITests.swift */,
 				02815AFB6613790E67D99409 /* V2ExplorationUITests.swift */,
 				E09F7173430CE5CD9017C8D6 /* V2GitHubFlowUITests.swift */,
@@ -1331,6 +1339,7 @@
 				A568A1846462E4948F34EB8C /* ToughTrialScheduleTests.swift in Sources */,
 				FF16F0CF51AE59D0B795D212 /* ToughTrialUITests.swift in Sources */,
 				F758796B237191AA0DA1496D /* ToughTrialUsageTraceTests.swift in Sources */,
+				660B53554C371E871484BBDA /* V2AchievementUITests.swift in Sources */,
 				9FB04D72B3808959B7F3EBF5 /* V2AlarmUITests.swift in Sources */,
 				DF53E44A548BAE5CA9114A6B /* V2AssistantContextUITests.swift in Sources */,
 				7A9E155DCD4FDF10F9793FE7 /* V2AssistantHomeUITests.swift in Sources */,
@@ -1368,6 +1377,7 @@
 				9599E5D7E370359917FBAACD /* MacActivityTagsUITests.swift in Sources */,
 				A933DCE6CFA5D0F0B01124E1 /* MacGrowthTreeUITests.swift in Sources */,
 				AA12B991DDF559A0C11C075D /* MacTaskInteractionTests.swift in Sources */,
+				0414B0A9D92B234D9B4A60EB /* V2AchievementUITests.swift in Sources */,
 				2038944D6A782188A940D4D7 /* V2CaptureSyncUITests.swift in Sources */,
 				699318ED8539CBFECC2E4112 /* V2ExplorationUITests.swift in Sources */,
 				24258FA44FAAB046A3D101BC /* V2GitHubFlowUITests.swift in Sources */,
@@ -1384,6 +1394,7 @@
 				73326F6FC85205BE6A7413CB /* V2AIConnectionTest.swift in Sources */,
 				198F981B5A5256A0871E6DFA /* V2AIProviderSettings.swift in Sources */,
 				423B9B67B5E785576CF2B5E6 /* V2AIProviderSettingsView.swift in Sources */,
+				A5B68E30951F867791DCFCA3 /* V2AchievementView.swift in Sources */,
 				7ED797AF5FDA1C5B1B6B1DFB /* V2ActivityClassificationModel.swift in Sources */,
 				7AEC97DC9E347AD3B6387109 /* V2ActivityTagViews.swift in Sources */,
 				3240A7DE3AC0402B6B6BCB96 /* V2ActivityTimeView.swift in Sources */,
@@ -1513,6 +1524,7 @@
 				4CDD1E2EC024770EECEE725E /* V2AIConnectionTest.swift in Sources */,
 				C8AFA230A5A48F7D1903B906 /* V2AIProviderSettings.swift in Sources */,
 				FFDECA6B1A43C5BEC126847B /* V2AIProviderSettingsView.swift in Sources */,
+				1424ACE770EF6785EE4BF833 /* V2AchievementView.swift in Sources */,
 				D4CC61AF6C217DDB53DAA14D /* V2ActivityClassificationModel.swift in Sources */,
 				7E67ED50694AA566F13F587C /* V2ActivityTagViews.swift in Sources */,
 				5ECEA5DD6EEE6B4D2D6D6B44 /* V2ActivityTimeView.swift in Sources */,
