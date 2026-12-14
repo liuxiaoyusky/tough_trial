@@ -461,24 +461,24 @@ final class ToughTrialUITests: XCTestCase {
         app.buttons["root.tab.tasks"].tap()
         app.buttons["tasks.lens.structure"].tap()
 
-        let node = app.buttons["选择任务：定位"]
-        let details = app.buttons["tasks.inverted.details"]
+        app.buttons["growth.nodeNavigator"].tap()
+        let node = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'growth.navigate.' AND label == %@", "定位")).firstMatch
         XCTAssertTrue(node.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["收起子任务：定位"].exists)
-        revealTree(node, in: app)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'growth.navigate.' AND label == %@", "目标读者")).firstMatch.exists)
         node.tap()
-        XCTAssertTrue(details.waitForExistence(timeout: 3))
-        details.tap()
-
-        XCTAssertTrue(app.buttons["tasks.detail.title"].waitForExistence(timeout: 3))
-        XCTAssertEqual(app.buttons["tasks.detail.title"].label, "定位")
+        let branch = app.staticTexts["growth.detail.title"]
+        XCTAssertTrue(branch.waitForExistence(timeout: 5))
+        XCTAssertEqual(branch.label, "定位")
+        app.buttons["growth.detail.close"].tap()
+        app.buttons["tasks.lens.list"].tap()
+        app.openListedTaskForPlan("定位")
         XCTAssertTrue(app.buttons["tasks.detail.aiPlan"].exists)
         keepScreenshot(of: app, name: "remediation-task-detail")
         app.buttons["tasks.detail.aiPlan"].tap()
 
-        let context = app.staticTexts["assistant.context.task"]
+        let context = app.buttons["assistant.context.openTask"]
         XCTAssertTrue(context.waitForExistence(timeout: 5))
-        XCTAssertEqual(context.label, "来自任务：定位")
+        XCTAssertTrue(context.label.contains("来自任务：定位"), context.label)
         XCTAssertFalse(app.buttons["加入计划"].exists)
         keepScreenshot(of: app, name: "remediation-task-assistant-context")
 
@@ -501,8 +501,7 @@ final class ToughTrialUITests: XCTestCase {
         assertTaskIsMissingFromZenSearch("轻松跑 3 公里", in: app)
 
         app.buttons["root.tab.tasks"].tap()
-        XCTAssertTrue(details.waitForExistence(timeout: 3))
-        details.tap()
+        app.openListedTaskForPlan("定位")
         app.buttons["tasks.detail.aiPlan"].tap()
         XCTAssertTrue(app.buttons["assistant.plan.accept"].waitForExistence(timeout: 5))
         app.buttons["assistant.plan.accept"].tap()

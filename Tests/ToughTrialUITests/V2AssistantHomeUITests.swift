@@ -202,13 +202,12 @@ final class V2AssistantHomeUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
         app.launch()
-        app.tabBars.buttons["任务"].tap()
-        let details = app.buttons["定位"]
-        XCTAssertTrue(details.waitForExistence(timeout: 5)); details.tap()
+        app.buttons["root.tab.tasks"].tap()
+        app.openListedTaskForPlan("定位")
         app.buttons["tasks.detail.aiPlan"].tap()
         let source = app.buttons["assistant.context.openTask"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.tabBars.buttons["助手"].isSelected)
+        XCTAssertTrue(app.buttons["root.tab.assistant"].isSelected)
         source.tap()
         XCTAssertTrue(app.buttons["tasks.detail.title"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["tasks.detail.title"].label, "定位")

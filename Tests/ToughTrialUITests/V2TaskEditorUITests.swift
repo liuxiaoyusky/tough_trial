@@ -105,10 +105,26 @@ final class V2TaskEditorUITests: XCTestCase {
         XCTAssertFalse(row("Second").exists)
         filter.buttons["已完成"].tap(); XCTAssertTrue(row("Second").exists)
         // Returning from a completed task detail preserves its Completed destination.
-        row("Second").tap(); app.buttons["task.actions.locate"].tap(); app.collectionViews.buttons["列表"].tap()
+        row("Second").tap()
+        let locate = app.buttons["task.actions.locate"]
+        let footer = app.buttons["tasks.detail.complete"]
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        XCTAssertTrue(locate.waitForExistence(timeout: 5))
+        // A menu below the fixed action bar can have an accessibility frame before it is visible.
+        if locate.frame.maxY >= footer.frame.minY - 12 { app.swipeUp() }
+        XCTAssertLessThan(locate.frame.maxY, footer.frame.minY)
+        XCTAssertTrue(locate.isHittable)
+        locate.tap()
+        let list = app.collectionViews.buttons["列表"]
+        XCTAssertTrue(list.waitForExistence(timeout: 3))
+        list.tap()
         XCTAssertTrue(row("Second").waitForExistence(timeout: 5))
+        XCTAssertTrue(filter.buttons["已完成"].isSelected)
+        XCTAssertFalse(row("First").exists)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "iphone-current-completed"; shot.lifetime = .keepAlways; add(shot)
         filter.buttons["当前"].tap()
+        XCTAssertTrue(row("First").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("Second").exists)
         let current = XCTAttachment(screenshot: app.screenshot()); current.name = "iphone-task-shortcuts"; current.lifetime = .keepAlways; add(current)
         app.terminate()
     }
@@ -608,4 +624,20 @@ final class V2TaskEditorUITests: XCTestCase {
         XCTAssertTrue(element.exists && element.isHittable, "Saved task must be reachable in the task list")
     }
 
+}
+
+extension XCUIApplication {
+    @MainActor
+    func openListedTaskForPlan(_ title: String) {
+        let row = buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.list.open.' AND label == %@", title)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let tabs = buttons["root.tab.tasks"]
+        if row.frame.maxY >= tabs.frame.minY - 12 || !row.isHittable { swipeUp() }
+        XCTAssertLessThan(row.frame.midY, tabs.frame.minY)
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+        let detail = buttons["tasks.detail.title"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        XCTAssertEqual(detail.label, title)
+    }
 }
