@@ -80,5 +80,30 @@ final class V2FocusDeckUITests: XCTestCase {
         mode("今日执行")
         XCTAssertTrue(daily.waitForExistence(timeout: 8))
         XCTAssertEqual(daily.value as? String, "未完成")
+
+        press(daily)
+        let start = app.buttons["today.start.每日练习"]
+        #if os(iOS)
+        let scroll = app.scrollViews["today.scroll"]
+        let tab = app.buttons["root.tab.today"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        if start.frame.maxY >= tab.frame.minY || !start.isHittable { scroll.swipeUp() }
+        XCTAssertLessThan(start.frame.maxY, tab.frame.minY)
+        #endif
+        press(start)
+        #if os(iOS)
+        scroll.swipeDown()
+        #endif
+        let pause = app.buttons["today.focus.pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        mode("休息发呆")
+        press(action)
+        XCTAssertTrue(action.wait(for: \.label, toEqual: "结束放空", timeout: 5))
+        press(action)
+        XCTAssertTrue(action.wait(for: \.label, toEqual: "开始放空", timeout: 5))
+        mode("今日执行")
+        XCTAssertTrue(daily.waitForExistence(timeout: 5))
+        XCTAssertFalse(pause.exists)
+        XCTAssertEqual(daily.value as? String, "未完成")
     }
 }

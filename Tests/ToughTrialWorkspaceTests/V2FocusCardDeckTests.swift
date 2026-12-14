@@ -11,6 +11,37 @@ final class V2FocusCardDeckTests: XCTestCase {
               energyLevel: energy)
     }
 
+    func testFocusRevisionIgnoresOutboxButTracksRestTimingAndMaterials() throws {
+        let engine = V2Engine(snapshot: .init())
+        let start = engine.focusDeckRevision
+        _ = try engine.addCustomRestCard(title: "看看窗外", scheduleDocumentID: "local")
+        let preferences = engine.focusDeckRevision
+        XCTAssertNotEqual(preferences, start)
+        let segment = try engine.startExecution(taskID: nil, title: "练习", source: .normal, at: date)
+        let running = engine.focusDeckRevision
+        XCTAssertNotEqual(running, preferences)
+        try engine.pauseExecutionSession(sessionID: segment.logicalSessionID, at: date.addingTimeInterval(30))
+        let paused = engine.focusDeckRevision
+        XCTAssertNotEqual(paused, running)
+
+        try engine.requestSideEffect(.taskReminders, at: date)
+        let job = try XCTUnwrap(engine.snapshot.outbox.first { $0.kind == .taskReminders })
+        let beforeAck = engine.revision
+        try engine.finishOutboxJob(id: job.id)
+        XCTAssertNotEqual(engine.revision, beforeAck)
+        XCTAssertEqual(engine.focusDeckRevision, paused)
+
+        let entry = try engine.saveCapture(text: "留作阅读")
+        let captured = engine.focusDeckRevision
+        XCTAssertNotEqual(captured, paused)
+        _ = try engine.saveCaptureMaterial(captureID: entry.id, expectedRevision: entry.revision,
+                                           details: .init(materialKind: .note))
+        let collected = engine.focusDeckRevision
+        XCTAssertNotEqual(collected, captured)
+        _ = try engine.markCaptureMaterialOpened(captureID: entry.id, expectedRevision: entry.revision)
+        XCTAssertNotEqual(engine.focusDeckRevision, collected)
+    }
+
     func testThemesValidateDistinctIDsPathsAndBrokenTrees() {
         let root = V2DirectionTreeDefinition.root
         let tasks = [task(root, theme: true), task("方向", parent: root, theme: true), task("子方向", parent: "方向", theme: true),

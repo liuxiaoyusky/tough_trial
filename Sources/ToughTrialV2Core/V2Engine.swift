@@ -92,11 +92,19 @@ public final class V2Engine {
             dayExecutions = nil
             uniqueExecutionIDs = nil
         }
-        if executionChanged || tasksOrPlansChanged || snapshot.recurringRules != next.recurringRules
+        let workspaceChanged = executionChanged || tasksOrPlansChanged || snapshot.recurringRules != next.recurringRules
             || snapshot.taskContexts != next.taskContexts || snapshot.planDrafts != next.planDrafts
             || snapshot.activityTags != next.activityTags || snapshot.explorationQuestions != next.explorationQuestions
-            || snapshot.explorationLegacyMigrationCompleted != next.explorationLegacyMigrationCompleted {
-            workspaceRevision &+= 1
+            || snapshot.explorationLegacyMigrationCompleted != next.explorationLegacyMigrationCompleted
+        if workspaceChanged { workspaceRevision &+= 1 }
+        // Outbox receipts can arrive without a view refresh. Only invalidate the deck
+        // and its search when the workspace, active document or card sources change.
+        if workspaceChanged || snapshot.scheduleDocumentState?.document.id != next.scheduleDocumentState?.document.id
+            || snapshot.focusDeckPreferences != next.focusDeckPreferences
+            || !snapshot.capture.entries.sharesStorage(with: next.capture.entries)
+            || !snapshot.capture.assets.sharesStorage(with: next.capture.assets)
+            || snapshot.capture.materials != next.capture.materials {
+            focusDeckRevision &+= 1
         }
         let previous = snapshot.scheduleDocumentState?.github
         let current = next.scheduleDocumentState?.github
@@ -116,6 +124,7 @@ public final class V2Engine {
     /// Local invalidation token. Only changes after a successful commit.
     public private(set) var revision: UInt64 = 0
     public private(set) var workspaceRevision: UInt64 = 0
+    public private(set) var focusDeckRevision: UInt64 = 0
     public private(set) var taskIdentityRevision: UInt64 = 0
 
     private let store: V2JSONSnapshotStore?

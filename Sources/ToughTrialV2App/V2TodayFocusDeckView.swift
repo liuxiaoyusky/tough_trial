@@ -40,7 +40,7 @@ struct V2TodayFocusDeckView: View {
     }
 
     private var request: Request {
-        Request(revision: store.engine.revision, filter: filter,
+        Request(revision: store.engine.focusDeckRevision, filter: filter,
                 transcriptionDirectory: store.materialTranscriptionDirectory)
     }
 
@@ -393,7 +393,7 @@ private struct V2FocusSearchSheet: View {
     @State private var completed: Search?
     @State private var matches: [V2FocusCardSearchResult] = []
 
-    private var search: Search { Search(query: query, scope: scope, revision: store.engine.revision) }
+    private var search: Search { Search(query: query, scope: scope, revision: store.engine.focusDeckRevision) }
 
     @concurrent
     private static func results(for input: Search, mode: V2FocusCardMode, filter: V2FocusCardMixFilter,
