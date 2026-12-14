@@ -608,19 +608,24 @@ final class ToughTrialUITests: XCTestCase {
         var app = launchProductionApp()
 
         addTodayTask(taskTitle, in: app)
-        let timelineTask = app.staticTexts[taskTitle]
-        XCTAssertTrue(timelineTask.waitForExistence(timeout: 5))
-        timelineTask.tap()
-        XCTAssertTrue(app.buttons["Zen"].waitForExistence(timeout: 3))
-        app.buttons["Zen"].tap()
+        let timelineTask = app.buttons["today.plan.\(taskTitle)"]
+        tapTodayRow(timelineTask, in: app)
+        let zen = app.buttons["today.zen.\(taskTitle)"]
+        tapTodayRow(zen, in: app)
         XCTAssertTrue(app.staticTexts["zen.title"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["zen.title"].label, taskTitle)
         app.buttons["zen.finish"].tap()
 
-        app.tabBars.firstMatch.buttons["回想"].tap()
-        XCTAssertTrue(app.buttons["引用"].waitForExistence(timeout: 5))
-        app.buttons["引用"].tap()
-        XCTAssertTrue(app.staticTexts[taskTitle].waitForExistence(timeout: 5))
+        openRecall(in: app)
+        let references = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '引用'")).firstMatch
+        XCTAssertTrue(references.waitForExistence(timeout: 5))
+        let previous = Int(references.label.split(separator: " ").last ?? "") ?? 0
+        let updated = "引用 \(previous + 1)"
+        references.tap()
+        let event = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", taskTitle)).firstMatch
+        XCTAssertTrue(event.waitForExistence(timeout: 5))
+        event.tap()
+        XCTAssertTrue(app.buttons[updated].waitForExistence(timeout: 5))
 
         let editor = app.textViews["recall.textEditor"]
         app.buttons["recall.mode.text"].tap()
@@ -633,7 +638,8 @@ final class ToughTrialUITests: XCTestCase {
         for _ in 0..<2 {
             app.terminate()
             app = launchProductionApp()
-            app.tabBars.firstMatch.buttons["回想"].tap()
+            openRecall(in: app)
+            XCTAssertTrue(app.buttons[updated].waitForExistence(timeout: 5))
             let reloadedEditor = app.textViews["recall.textEditor"]
             XCTAssertTrue(reloadedEditor.waitForExistence(timeout: 5))
             XCTAssertTrue((reloadedEditor.value as? String)?.contains(reflection) == true)
@@ -682,7 +688,7 @@ final class ToughTrialUITests: XCTestCase {
     @MainActor
     func testRecallSwitchesTextAndHandwritingInPlace() {
         let app = launchApp()
-        app.tabBars.firstMatch.buttons["回想"].tap()
+        openRecall(in: app)
 
         let textMode = app.buttons["recall.mode.text"]
         let handwritingMode = app.buttons["recall.mode.handwriting"]
@@ -715,7 +721,7 @@ final class ToughTrialUITests: XCTestCase {
     @MainActor
     func testHandwritingOnlyRecallCanBeCompleted() {
         let app = launchApp()
-        app.tabBars.firstMatch.buttons["回想"].tap()
+        openRecall(in: app)
         app.buttons["recall.mode.handwriting"].tap()
 
         let canvas = app.descendants(matching: .any)["recall.handwritingCanvas"]
@@ -844,6 +850,34 @@ final class ToughTrialUITests: XCTestCase {
         app.launch()
         app.buttons["root.tab.today"].tap()
         return app
+    }
+
+    @MainActor
+    private func tapTodayRow(_ element: XCUIElement, in app: XCUIApplication) {
+        let scroll = app.scrollViews["today.scroll"]
+        let tabBar = app.buttons["root.tab.today"]
+        for _ in 0..<10 {
+            if element.exists, element.isHittable, element.frame.maxY < tabBar.frame.minY {
+                element.tap()
+                return
+            }
+            scroll.swipeUp()
+        }
+        XCTFail("今天的操作无法滚动到导航栏上方：\(element)")
+    }
+
+    @MainActor
+    private func openRecall(in app: XCUIApplication) {
+        let tab = app.buttons["root.tab.recall"]
+        if tab.exists {
+            tab.tap()
+        } else {
+            app.buttons["root.tab.morePlugins"].tap()
+            let recall = app.buttons["morePlugins.open.recall"]
+            XCTAssertTrue(recall.waitForExistence(timeout: 5))
+            recall.tap()
+        }
+        XCTAssertTrue(app.buttons["recall.mode.text"].waitForExistence(timeout: 5))
     }
 
     @MainActor

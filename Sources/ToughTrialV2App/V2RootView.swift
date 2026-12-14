@@ -308,6 +308,7 @@ private struct V2WorkspaceContent: View {
 
     private func openModuleFromMore(_ item: V2NavigationID) {
         guard availableNavigationIDs.contains(item) else { return }
+        if item == .recall { store.refreshRecallEvidence() }
         if navigation.orderedTabs.contains(item) { selectedTab = item }
         else { standaloneModule = item }
     }
