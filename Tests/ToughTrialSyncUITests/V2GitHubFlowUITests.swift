@@ -1,13 +1,27 @@
 import XCTest
+#if os(macOS)
+import Carbon
+#endif
 
 @MainActor
 final class V2GitHubFlowUITests: XCTestCase {
     private var app: XCUIApplication!
     private var directory: String!
+    #if os(macOS)
+    private var previousInputSource: TISInputSource?
+    private var selectedInputSourceID: String?
+    #endif
     private let candidate = "schedule.github.flow.candidate.ui-test/repository-65@main:personal/schedule.md"
 
-    override func tearDownWithError() throws {
+    @MainActor override func tearDown() async throws {
         app?.terminate()
+        #if os(macOS)
+        let current = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        if let previousInputSource, let id = TISGetInputSourceProperty(current, kTISPropertyInputSourceID),
+           Unmanaged<CFString>.fromOpaque(id).takeUnretainedValue() as String == selectedInputSourceID {
+            XCTAssertEqual(TISSelectInputSource(previousInputSource), noErr)
+        }
+        #endif
         if let directory { try? FileManager.default.removeItem(atPath: directory) }
     }
     private func launch(_ mode: String = "multiple", simple: Bool = false) {
@@ -22,6 +36,13 @@ final class V2GitHubFlowUITests: XCTestCase {
         app.launch()
         #if os(macOS)
         app.activate()
+        // Enter literal repository names and paths without leaving an IME candidate open.
+        let keyboard = TISCopyCurrentASCIICapableKeyboardInputSource().takeRetainedValue()
+        if let id = TISGetInputSourceProperty(keyboard, kTISPropertyInputSourceID) {
+            previousInputSource = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+            selectedInputSourceID = Unmanaged<CFString>.fromOpaque(id).takeUnretainedValue() as String
+            XCTAssertEqual(TISSelectInputSource(keyboard), noErr)
+        }
         #endif
         press("sync.status.open")
         press("sync.status.settings")
@@ -204,8 +225,8 @@ final class V2GitHubFlowUITests: XCTestCase {
         #else
         let old = field.value as? String ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + value)
-        XCTAssertEqual(field.value as? String, value)
         #endif
+        XCTAssertEqual(field.value as? String, value)
     }
     func testManualPathWorksAfterFailedDiscoveryAndCancelLeavesBindingUnchanged() {
         launch("retry")

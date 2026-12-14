@@ -95,7 +95,7 @@ final class V2PlanReminderUITests: XCTestCase {
         }
         let wheels = app.pickerWheels
         XCTAssertEqual(wheels.count, 3)
-        wheels.element(boundBy: 1).adjust(toPickerWheelValue: String(Calendar.current.component(.hour, from: target)))
+        wheels.element(boundBy: 1).adjust(toPickerWheelValue: String(format: "%02d", Calendar.current.component(.hour, from: target)))
         wheels.element(boundBy: 2).adjust(toPickerWheelValue: String(format: "%02d", Calendar.current.component(.minute, from: target)))
         app.buttons["today.reminders.save"].tap()
         allowNotificationsIfAsked(app)

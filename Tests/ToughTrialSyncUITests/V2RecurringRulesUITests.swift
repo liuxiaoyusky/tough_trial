@@ -116,9 +116,16 @@ final class V2RecurringRulesUITests: XCTestCase {
         press("recurring.close"); press("tasks.time.recurringRules")
         assertState("rules=1; occurrences=1")
         press("recurring.new"); replaceDocument("不会保存的草稿")
-        press("recurring.editor.cancel"); click(app.buttons["继续编辑"])
+        #if os(macOS)
+        // Scope to the window because the Touch Bar can mirror both alert actions.
+        let alertButtons = app.windows.buttons
+        #else
+        let alertButtons = app.buttons
+        #endif
+        press("recurring.editor.cancel"); click(alertButtons["继续编辑"])
         XCTAssertTrue(app.textViews["recurring.editor.document"].exists)
-        press("recurring.editor.cancel"); click(app.buttons["放弃修改"])
+        press("recurring.editor.cancel"); click(alertButtons["放弃修改"])
+        XCTAssertTrue(app.textViews["recurring.editor.document"].waitForNonExistence(timeout: 5))
         assertState("rules=1; occurrences=1")
     }
 
