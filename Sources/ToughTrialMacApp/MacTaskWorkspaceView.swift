@@ -430,6 +430,7 @@ struct MacTaskWorkspaceView: View {
 }
 
 private struct MacTaskEditor: View {
+    @State private var focusTask: V2Task?
     @ObservedObject var workspace: V2TaskWorkspace
     let store: V2AppStore
     let onPlan: (String) -> Void
@@ -447,6 +448,10 @@ private struct MacTaskEditor: View {
                     Text(draft.isNew ? "新增任务" : "任务内容").font(.headline)
                     Spacer()
                     if !draft.isNew, let id = draft.original?.id {
+                        Button("精力档与第一步", systemImage: "scope") {
+                            autosave?.cancel()
+                            if workspace.saveBeforeLeaving() { focusTask = store.engine.task(id: id) }
+                        }.accessibilityIdentifier("task.actions.focus")
                         Button("AI 计划") { onPlan(id) }
                     }
                     Button(draft.isNew ? "取消" : (workspace.hasExternalChange && !workspace.hasChanges ? "查看最新版本" : "放弃修改")) {
@@ -462,6 +467,7 @@ private struct MacTaskEditor: View {
                         .accessibilityIdentifier("mac.tasks.timestamps")
                 }
                 if let id = draft.original?.id, !draft.isNew {
+                    V2TaskMaterialSources(store: store, taskID: id).padding(.horizontal, 24)
                     MacTaskOptions(workspace: workspace, store: store, taskID: id)
                         .id(id)
                 }
@@ -505,6 +511,9 @@ private struct MacTaskEditor: View {
                     .accessibilityIdentifier("mac.tasks.undoSave")
             }
         }.background(V2Theme.ColorRole.surfaceRaised)
+            .v2Sheet(item: $focusTask) { task in
+                V2TaskFocusEditor(store: store, task: task, onSave: { workspace.refreshExternalChanges() })
+            }
     }
 
 }

@@ -74,8 +74,8 @@ struct V2ScheduleGitHubView: View {
                     ForEach(proposal.conflict.conflicts) { item in
                         VStack(alignment: .leading) {
                             Text(conflictTitle(item, in: proposal.conflict))
-                            Text("本机：\(display(item.local))")
-                            Text("远端：\(display(item.remote))")
+                            Text("本机：\(display(item.local, for: item))")
+                            Text("远端：\(display(item.remote, for: item))")
                             Picker("保留哪一份", selection: Binding(
                                 get: { initialChoices[item.id]?.rawValue ?? "" },
                                 set: { initialChoices[item.id] = V2ScheduleConflictResolution.Choice(rawValue: $0) }
@@ -191,8 +191,8 @@ struct V2ScheduleGitHubView: View {
                         ForEach(conflict.conflicts) { item in
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(conflictTitle(item, in: conflict)).font(.headline)
-                                Text("本机：\(display(item.local))").font(.footnote).foregroundStyle(.secondary)
-                                Text("远端：\(display(item.remote))").font(.footnote).foregroundStyle(.secondary)
+                                Text("本机：\(display(item.local, for: item))").font(.footnote).foregroundStyle(.secondary)
+                                Text("远端：\(display(item.remote, for: item))").font(.footnote).foregroundStyle(.secondary)
                                 let choices = manualChoices(for: item, in: conflict)
                                 if choices.isEmpty {
                                     Text("这条执行记录受保护，不能覆盖；请先在执行记录中处理时间更正。")
@@ -239,8 +239,8 @@ struct V2ScheduleGitHubView: View {
                         .accessibilityIdentifier("schedule.github.conflict.answer")
                         ForEach(conflict.conflicts) { item in
                             DisclosureGroup(conflictTitle(item, in: conflict)) {
-                                Text("本地：\(display(item.local))")
-                                Text("远端：\(display(item.remote))")
+                                Text("本地：\(display(item.local, for: item))")
+                                Text("远端：\(display(item.remote, for: item))")
                             }
                         }
                     }
@@ -334,7 +334,9 @@ struct V2ScheduleGitHubView: View {
         default:
             title = "日程内容"
         }
-        let field = ["title": "标题", "note": "备注", "startAt": "开始时间", "endAt": "结束时间", "date": "日期", "status": "状态"][item.field] ?? "内容"
+        let field = item.focusFieldDisplayName
+            ?? ["title": "标题", "note": "备注", "startAt": "开始时间", "endAt": "结束时间", "date": "日期", "status": "状态", "presence": "存在状态"][item.field]
+            ?? "内容"
         return "\(title) · \(field)"
     }
 
@@ -359,12 +361,16 @@ struct V2ScheduleGitHubView: View {
         }
     }
 
-    private func display(_ value: V2SchedulePrimitive) -> String {
+    private func display(_ value: V2SchedulePrimitive, for item: V2ScheduleConflict) -> String {
+        if let formatted = item.focusFieldDisplayValue(value) { return formatted }
+        if item.field == "presence" {
+            return value == .null ? "已移除" : "保留该条记录"
+        }
         switch value {
-        case .null: "未设置"
-        case let .string(text): text
-        case let .number(number): String(number)
-        case let .boolean(flag): flag ? "是" : "否"
+        case .null: return "未设置"
+        case let .string(text): return text
+        case let .number(number): return String(number)
+        case let .boolean(flag): return flag ? "是" : "否"
         }
     }
 }

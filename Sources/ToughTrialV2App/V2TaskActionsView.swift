@@ -81,6 +81,7 @@ struct V2TaskActionsView: View {
     static let feedbackID = "task.actions.feedback"
     @ObservedObject var store: V2AppStore
     let taskID: String
+    @State private var focusTask: V2Task?
     var compact = false
     var showsCompletion = false
     var beforeAction: () -> Bool = { true }
@@ -119,6 +120,9 @@ struct V2TaskActionsView: View {
             #else
             .presentationDetents([.large])
             #endif
+        }
+        .v2Sheet(item: $focusTask) { task in
+            V2TaskFocusEditor(store: store, task: task, onSave: onChange)
         }
         .sheet(item: $reminderPlan) { plan in
             NavigationStack {
@@ -168,6 +172,10 @@ struct V2TaskActionsView: View {
     private var fullActions: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let task {
+                Button("精力档与第一步", systemImage: "scope") {
+                    if beforeAction() { focusTask = self.task }
+                }.buttonStyle(.bordered).accessibilityIdentifier("task.actions.focus")
+                V2TaskMaterialSources(store: store, taskID: task.id)
                 let plans = self.plans
                 let todayPlan = plans.first { store.calendar.isDateInToday($0.date) }
                 let inTree = store.taskRows().inTree.contains(taskID)

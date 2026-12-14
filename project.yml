@@ -31,6 +31,10 @@ targets:
           - V2RecallView.swift
           - V2RecallHandwritingView.swift
           - Components/README.md
+          - Resources
+      - path: Sources/ToughTrialV2App/Resources/PixelCompanions
+        buildPhase: resources
+        type: folder
     dependencies:
       - package: FocusTimelineCore
         product: ToughTrialAppShared
@@ -60,6 +64,8 @@ targets:
       - path: Tests/ToughTrialV2AppTests/V2TranscriptionTests.swift
       - path: Tests/ToughTrialV2AppTests/V2TranscriptionAssistantTests.swift
       - path: Tests/ToughTrialV2AppTests/V2CaptureReadingTests.swift
+      - path: Tests/ToughTrialV2AppTests/V2PixelCompanionTests.swift
+      - path: Tests/ToughTrialV2AppTests/V2FocusMaterialAppTests.swift
       - path: Tests/ToughTrialV2AppTests/V2CaptureSynchronizationTests.swift
     dependencies:
       - target: ToughTrialMac
@@ -93,6 +99,10 @@ targets:
       - path: Sources/ToughTrialV2App
         excludes:
           - Components/README.md
+          - Resources
+      - path: Sources/ToughTrialV2App/Resources/PixelCompanions
+        buildPhase: resources
+        type: folder
     dependencies:
       - package: FocusTimelineCore
         product: ToughTrialV2Core

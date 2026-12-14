@@ -17,7 +17,7 @@ struct V2ScheduleConflictPreview: View {
                 if let resolution = pending.resolutions.first(where: { $0.id == item.id }) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(conflictTitle(item, in: pending.conflict)).font(.headline)
-                        Text("原内容：\(text(item.local))").font(.footnote).foregroundStyle(.secondary)
+                        Text("原内容：\(text(item.local, for: item))").font(.footnote).foregroundStyle(.secondary)
                         Text("处理后：\(chosen(resolution, item: item))").font(.footnote)
                     }
                 }
@@ -30,18 +30,22 @@ struct V2ScheduleConflictPreview: View {
     }
     private func chosen(_ resolution: V2ScheduleConflictResolution, item: V2ScheduleConflict) -> String {
         switch resolution.choice {
-        case .local: text(item.local)
-        case .remote: text(item.remote)
-        case .base: text(item.base)
+        case .local: text(item.local, for: item)
+        case .remote: text(item.remote, for: item)
+        case .base: text(item.base, for: item)
         case .mergeText: resolution.text ?? ""
         }
     }
-    private func text(_ value: V2SchedulePrimitive) -> String {
+    private func text(_ value: V2SchedulePrimitive, for item: V2ScheduleConflict) -> String {
+        if let formatted = item.focusFieldDisplayValue(value) { return formatted }
+        if item.field == "presence" {
+            return value == .null ? "已移除" : "保留该条记录"
+        }
         switch value {
-        case .null: "未设置"
-        case let .string(value): value
-        case let .number(value): String(value)
-        case let .boolean(value): value ? "是" : "否"
+        case .null: return "未设置"
+        case let .string(value): return value
+        case let .number(value): return String(value)
+        case let .boolean(value): return value ? "是" : "否"
         }
     }
 

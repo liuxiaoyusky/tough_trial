@@ -335,6 +335,9 @@ final class V2AppStore: ObservableObject {
 
     @Published var assistantReturnTaskID: String?
     @Published var taskNavigation: V2TaskNavigation?
+    @Published var focusRestStartedAt: Date?
+    @Published var focusCardDestination: String?
+
 
     func openPlanAgent() {
         guard V2PluginStore.shared.enabled("assistant") else { errorMessage = "助手已停用，可在功能与插件中开启。"; return }
@@ -1178,6 +1181,62 @@ final class V2AppStore: ObservableObject {
         Int(engine.lifetimeDuration(taskID: session.taskID, sessionID: session.id, through: date))
     }
 
+    var focusDocumentID: String { engine.snapshot.scheduleDocumentState?.document.id ?? "local" }
+
+    var focusPreferences: V2FocusDeckPreferences {
+        engine.focusPreferences(scheduleDocumentID: focusDocumentID)
+    }
+
+    var focusThemeNodes: [V2FocusThemeNode] {
+        V2FocusCardEngine.eligibleThemeNodes(in: engine.snapshot.tasks)
+    }
+
+    func saveFocusThemes(_ ids: [String], documentID: String) -> Bool {
+        guard documentID == focusDocumentID else {
+            errorMessage = "日程已经切换，请重新打开聚焦主题。"
+            return false
+        }
+        return mutate(at: .now) { try engine.saveFocusThemes(ids, scheduleDocumentID: documentID) } != nil
+    }
+
+    func saveRestCard(_ title: String) -> Bool {
+        mutate(at: .now) { try engine.addCustomRestCard(title: title, scheduleDocumentID: focusDocumentID) } != nil
+    }
+
+    func saveTaskFocus(_ task: V2Task, energy: V2TaskEnergyLevel?, firstStep: String) -> Bool {
+        mutate(at: .now) {
+            try engine.updateTaskFocus(id: task.id, energyLevel: energy, firstStep: firstStep, expectedTask: task)
+        } != nil
+    }
+
+    func startFocusCardTask(id: String, at date: Date = .now) -> Bool {
+        if engine.openExecutionSegments().count == 1, engine.openExecutionSegments().first?.taskID == id {
+            focusRestStartedAt = nil
+            return true
+        }
+        guard let task = engine.task(id: id) else { return false }
+        let item = state.timelineItems.first { $0.kind == .task && $0.taskID == id && !$0.isDone }
+            ?? V2TimelineItem(id: "focus-card-" + id, timeLabel: "", title: task.title,
+                              detail: task.note, taskID: id, isDone: false)
+        startTodayItem(item, at: date)
+        return engine.openExecutionSegments().contains { $0.taskID == id }
+    }
+
+    func beginFocusRest(at date: Date = .now) -> Bool {
+        if focusRestStartedAt != nil { return true }
+        let running = engine.openExecutionSegments()
+        guard running.count <= 1 else {
+            errorMessage = "有多段计时正在运行，请先回到今日执行处理。"
+            return false
+        }
+        if let segment = running.first {
+            guard mutate(at: date, { try engine.pauseExecutionSession(sessionID: segment.logicalSessionID, at: date) }) != nil else { return false }
+            syncLiveActivityForFocusedSession()
+        }
+        focusRestStartedAt = date
+        return true
+    }
+
     /// Today pause closes the time segment; continuing creates a fresh one.
     func pauseTodaySession(_ id: String, at date: Date = Date()) {
         _ = endSession(id, at: date)
@@ -1507,6 +1566,7 @@ final class V2AppStore: ObservableObject {
     }
 
     func refreshProjection(at date: Date, selecting item: V2TimelineItem? = nil) {
+        if focusRestStartedAt != nil, !engine.openExecutionSegments().isEmpty { focusRestStartedAt = nil }
         refreshOutboxCount()
         let now = dailyRulesNow(date)
         projectedRevision = engine.workspaceRevision

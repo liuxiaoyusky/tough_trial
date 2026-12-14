@@ -585,3 +585,44 @@ final class V2CaptureStore: ObservableObject {
             receiptID: receipt?.id, model: batch?.model ?? modelLabel, taxonomyRevision: state.taxonomyRevision, stage: stage, errorCode: error)))
     }
 }
+
+extension V2AppStore {
+    func materialTranscriptions() -> [V2TranscriptionRecord] {
+        guard engine.moduleRuntime.availability("core.transcription").isActive,
+              V2PluginStore.shared.enabled("transcription") else { return [] }
+        return (try? V2TranscriptionStore.readRecords(directory: transcriptionDirectory))?
+            .filter { $0.status == .complete && !$0.transcript.isEmpty } ?? []
+    }
+}
+
+extension V2CaptureStore {
+    /// All material mutations use the same engine and refresh as capture, so the
+    /// Today deck and reverse links observe the committed snapshot immediately.
+    func updateMaterial<Result>(_ operation: (V2Engine) throws -> Result) throws -> Result {
+        guard appStore.canWrite else { throw V2CaptureError.persistenceFailure }
+        let result = try operation(appStore.engine)
+        refresh()
+        appStore.refreshAfterCapture()
+        appStore.refreshExplorationSnapshot()
+        return result
+    }
+
+    func collectMaterial(_ entry: V2CaptureEntry) throws {
+        let snapshot = appStore.engine.snapshot
+        if snapshot.captureMaterials[entry.id] != nil { return }
+        let source = entry.text.split(whereSeparator: \.isWhitespace).first { token in
+            Self.materialURL(String(token)) != nil
+        }.map(String.init)
+        _ = try updateMaterial {
+            try $0.saveCaptureMaterial(captureID: entry.id, expectedRevision: entry.revision,
+                details: .init(materialKind: source == nil ? .note : .article, sourceURL: source))
+        }
+    }
+
+    static func materialURL(_ text: String?) -> URL? {
+        guard let text, let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              url.host != nil, url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+}

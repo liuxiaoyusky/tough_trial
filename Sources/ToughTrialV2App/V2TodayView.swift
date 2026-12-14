@@ -24,6 +24,9 @@ struct V2SessionClock<Content: View>: View {
 
 struct V2TodayView: View {
     @ObservedObject var store: V2AppStore
+    @State private var focusMode: V2FocusCardMode?
+    @State private var showThemes = false
+    @State private var showCompanions = false
     @State private var isQuickAddPresented = false
     @State private var isFocusExpanded = true
     @State private var isZenTaskPickerPresented = false
@@ -58,46 +61,55 @@ struct V2TodayView: View {
                 ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        V2TodayHeader { isPlanRemindersPresented = true }
-                        if let issue = store.dailyRulesError {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(issue).font(.footnote).foregroundStyle(V2Theme.ColorRole.destructive)
-                                Button("重试生成今日任务") { store.refreshDailyPlans(force: true) }
-                                    .accessibilityIdentifier("today.recurring.retry")
-                            }.padding(14).background(V2Theme.panel, in: RoundedRectangle(cornerRadius: 14))
-                        }
-                        if let navigation = store.taskNavigation, navigation.destination == .today {
-                            Button("返回任务", systemImage: "arrow.left") {
-                                store.taskNavigation = .init(taskID: navigation.taskID, destination: .list)
-                            }.accessibilityIdentifier("today.returnTask")
-                        }
-
-                        if store.engine.openExecutionSegments().count > 1 {
-                            V2RunningConflictCard(store: store)
+                        if let focusMode {
+                            Text("今天").font(V2Theme.TypeRole.displayMedium).accessibilityAddTraits(.isHeader)
+                            focusControls
+                            V2TodayFocusDeckView(store: store, mode: focusMode, onStartTask: {
+                                self.focusMode = nil
+                            }, onShowThemes: { showThemes = true }, onShowGallery: { showCompanions = true })
                         } else {
-                        V2TodayFocusCanvas(
-                            sessions: Array(store.todayRunningSessions.prefix(1)),
-                            lifetimeSeconds: store.todayRunningSessions.first.map { store.lifetimeSeconds(for: $0, at: $0.sampledAt ?? Date()) } ?? 0,
-                            isExpanded: isFocusExpanded,
-                            onFocus: focusSession,
-                            onExpand: expandFocus,
-                            onToggle: { store.pauseTodaySession($0.id) },
-                            onEnd: { store.completeTodaySession($0) },
-                            onStartUnlinkedZen: startUnlinkedZen,
-                            onChooseZenTask: presentZenTaskPicker,
-                            onZen: {
-                                store.startZen(
-                                    planItemID: $0.planItemID,
-                                    taskID: $0.taskID,
-                                    title: $0.title
-                                )
+                            V2TodayHeader { isPlanRemindersPresented = true }
+                            focusControls
+                            if let issue = store.dailyRulesError {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(issue).font(.footnote).foregroundStyle(V2Theme.ColorRole.destructive)
+                                    Button("重试生成今日任务") { store.refreshDailyPlans(force: true) }
+                                        .accessibilityIdentifier("today.recurring.retry")
+                                }.padding(14).background(V2Theme.panel, in: RoundedRectangle(cornerRadius: 14))
                             }
-                        )
+                            if let navigation = store.taskNavigation, navigation.destination == .today {
+                                Button("返回任务", systemImage: "arrow.left") {
+                                    store.taskNavigation = .init(taskID: navigation.taskID, destination: .list)
+                                }.accessibilityIdentifier("today.returnTask")
+                            }
+
+                            if store.engine.openExecutionSegments().count > 1 {
+                                V2RunningConflictCard(store: store)
+                            } else {
+                            V2TodayFocusCanvas(
+                                sessions: Array(store.todayRunningSessions.prefix(1)),
+                                lifetimeSeconds: store.todayRunningSessions.first.map { store.lifetimeSeconds(for: $0, at: $0.sampledAt ?? Date()) } ?? 0,
+                                isExpanded: isFocusExpanded,
+                                onFocus: focusSession,
+                                onExpand: expandFocus,
+                                onToggle: { store.pauseTodaySession($0.id) },
+                                onEnd: { store.completeTodaySession($0) },
+                                onStartUnlinkedZen: startUnlinkedZen,
+                                onChooseZenTask: presentZenTaskPicker,
+                                onZen: {
+                                    store.startZen(
+                                        planItemID: $0.planItemID,
+                                        taskID: $0.taskID,
+                                        title: $0.title
+                                    )
+                                }
+                            )
+                            }
+                            V2TodayExecutionBoard(store: store, onFocus: focusSession)
+                                .environment(\.scheduleHighlightedIDs, store.highlightedScheduleIDs)
                         }
-                        V2TodayExecutionBoard(store: store, onFocus: focusSession)
-                            .environment(\.scheduleHighlightedIDs, store.highlightedScheduleIDs)
                     }
-                    .padding(.horizontal, 22)
+                    .padding(.horizontal, focusMode == nil ? 22 : focusDeckInset)
                     .padding(.top, 18)
                     .padding(.bottom, 150)
                 }
@@ -113,24 +125,35 @@ struct V2TodayView: View {
                 }
                 }
 
-                Button { isQuickAddPresented = true } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 28, weight: .medium))
-                        .foregroundStyle(V2Theme.ColorRole.onPrimary)
-                        .frame(width: 60, height: 60)
-                        .background(V2Theme.ColorRole.primary, in: Circle())
+                if focusMode == nil {
+                    Button { isQuickAddPresented = true } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 28, weight: .medium))
+                            .foregroundStyle(V2Theme.ColorRole.onPrimary)
+                            .frame(width: 60, height: 60)
+                            .background(V2Theme.ColorRole.primary, in: Circle())
+                    }
+                    .accessibilityLabel("快速添加今日任务")
+                    .accessibilityIdentifier("today.quickAdd")
+                    .frame(width: 60, height: 60)
+                    .shadow(color: V2Theme.ColorRole.primary.opacity(0.24), radius: 18, y: 10)
+                    .padding(.trailing, 24)
+                    .padding(.bottom, 78)
                 }
-                .accessibilityLabel("快速添加今日任务")
-                .accessibilityIdentifier("today.quickAdd")
-                .frame(width: 60, height: 60)
-                .shadow(color: V2Theme.ColorRole.primary.opacity(0.24), radius: 18, y: 10)
-                .padding(.trailing, 24)
-                .padding(.bottom, 78)
             }
         }
         #if os(iOS)
         .navigationBarHidden(true)
         #endif
+        .onChange(of: store.taskNavigation) { _, navigation in
+            if navigation?.destination == .today && store.focusCardDestination == nil { focusMode = nil }
+        }
+        .onChange(of: store.focusCardDestination, initial: true) { _, id in
+            guard let id, let task = store.engine.task(id: id) else { return }
+            focusMode = task.energyLevel == .deep ? .deep : .light
+        }
+        .v2Sheet(isPresented: $showThemes) { V2FocusThemePicker(store: store) }
+        .v2Sheet(isPresented: $showCompanions) { V2PixelCompanionGalleryView() }
         .onChange(of: store.todayRunningSessions.first?.id) { _, _ in
             isFocusExpanded = true
         }
@@ -173,7 +196,35 @@ struct V2TodayView: View {
         } message: {
             Text(store.errorMessage ?? "请稍后再试。")
         }
-        .overlay(alignment: .bottomTrailing) { V2TaskCompletionToast(store: store).padding(.horizontal, 20).padding(.bottom, 150) }
+        .overlay(alignment: .bottomTrailing) {
+            if focusMode == nil { V2TaskCompletionToast(store: store).padding(.horizontal, 20).padding(.bottom, 150) }
+        }
+    }
+
+    private var focusDeckInset: CGFloat {
+        #if os(macOS)
+        36
+        #else
+        16
+        #endif
+    }
+
+    private var focusControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button("聚焦主题", systemImage: "scope") { showThemes = true }
+                    .accessibilityIdentifier("today.focus.themes")
+                Spacer()
+                Button("图鉴", systemImage: "sparkles") { showCompanions = true }
+                    .accessibilityIdentifier("today.focus.gallery")
+            }.buttonStyle(.borderless).controlSize(.large)
+            Picker("今天视角", selection: $focusMode) {
+                Text("今日执行").tag(nil as V2FocusCardMode?)
+                Text("攻克难关").tag(Optional(V2FocusCardMode.deep))
+                Text("轻松推进").tag(Optional(V2FocusCardMode.light))
+                Text("休息发呆").tag(Optional(V2FocusCardMode.rest))
+            }.pickerStyle(.segmented).accessibilityIdentifier("today.focus.mode")
+        }
     }
 
     private func focusSession(_ session: V2ActiveSession) {

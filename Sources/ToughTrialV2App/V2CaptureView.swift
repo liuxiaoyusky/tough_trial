@@ -96,7 +96,7 @@ struct V2CaptureView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     Picker("内容", selection: $section) {
-                        Text("记录").tag(0); if plugins.enabled("ledger") { Text("记账").tag(1) }; Text("收纳").tag(2); Text("灵感").tag(3)
+                        Text("记录").tag(0); if plugins.enabled("ledger") { Text("记账").tag(1) }; Text("收纳").tag(2); Text("灵感").tag(3); Text("资料").tag(4)
                     }.pickerStyle(.segmented).id(plugins.enabled("ledger")).accessibilityIdentifier("capture.sections")
                     HStack {
                         Spacer()
@@ -108,7 +108,8 @@ struct V2CaptureView: View {
                     case 0: editor; resultList; history
                     case 1: ledger
                     case 2: inbox
-                    default: notes
+                    case 3: notes
+                    default: V2CaptureMaterialsView(store: store, appStore: store.appStore)
                     }
                     Text("原文与附件可回看 · 同步状态见顶部")
                         .font(.caption).foregroundStyle(V2Theme.tertiary).frame(maxWidth: .infinity)
@@ -164,7 +165,7 @@ struct V2CaptureView: View {
                 V2ExternalImportView(captureStore: store, onOrganize: { section = 0 }, onRead: { importedEntryToRead = $0 })
             }
             .v2Sheet(item: $readingEntry) { entry in
-                V2CaptureReaderView(store: store, entry: entry) { source in
+                V2CaptureReaderView(store: store, entry: entry, onCollect: { section = 4 }) { source in
                     store.open(source); section = 0
                 }
             }

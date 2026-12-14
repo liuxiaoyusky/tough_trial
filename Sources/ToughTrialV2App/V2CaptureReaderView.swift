@@ -12,10 +12,11 @@ struct V2CaptureReaderView: View {
     @AppStorage("capture.readingFontSize") private var fontSize = 18.0
     @ScaledMetric(relativeTo: .body) private var fontScale = 1.0
     @Environment(\.dismiss) private var dismiss
+    let onCollect: () -> Void
     let onOrganize: (V2CaptureEntry) -> Void
 
-    init(store: V2CaptureStore, entry: V2CaptureEntry, onOrganize: @escaping (V2CaptureEntry) -> Void) {
-        self.store = store; self.onOrganize = onOrganize
+    init(store: V2CaptureStore, entry: V2CaptureEntry, onCollect: @escaping () -> Void = {}, onOrganize: @escaping (V2CaptureEntry) -> Void) {
+        self.store = store; self.onOrganize = onOrganize; self.onCollect = onCollect
         _entry = State(initialValue: entry)
         _draft = State(initialValue: entry.blocks.first(where: { $0.kind == .text })?.text ?? "")
     }
@@ -97,6 +98,10 @@ struct V2CaptureReaderView: View {
                         Button("编辑") { draft = sourceText; editing = true }
                             .accessibilityIdentifier("capture.reader.edit")
                         Menu {
+                            Button("收为资料", systemImage: "books.vertical") {
+                                do { try store.collectMaterial(entry); onCollect(); dismiss() }
+                                catch { issue = error.localizedDescription }
+                            }.disabled(!store.appStore.canWrite).accessibilityIdentifier("capture.reader.collectMaterial")
                             Button("整理与附件") { onOrganize(entry); dismiss() }
                         } label: { Label("更多", systemImage: "ellipsis.circle") }
                             .accessibilityLabel("更多操作")
