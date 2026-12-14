@@ -211,6 +211,31 @@ final class V2GitHubScheduleDiscoveryTests: XCTestCase {
         } catch V2GitHubScheduleError.unauthorized { }
     }
 
+    func testBoundScheduleUsesTheSameByteLimitOnReadAndWrite() async throws {
+        let location = V2GitHubScheduleLocation(owner: "acme", repository: "fund", branch: "main", path: "schedule.md")
+        let sha = String(repeating: "d", count: 40)
+        let text = String(repeating: "界", count: 333_333) + "x"
+        let transport = ScriptedTransport { _ in .schedule(Data(text.utf8), sha: sha) }
+        let client = V2GitHubScheduleClient(location: location, token: "test", transport: transport)
+        let read = try await client.read()
+        XCTAssertEqual(read.content.utf8.count, 1_000_000)
+        XCTAssertNoThrow(try client.makeWriteRequest(content: text, expectedSHA: sha))
+        XCTAssertThrowsError(try client.makeWriteRequest(content: text + "x", expectedSHA: sha)) {
+            XCTAssertEqual($0 as? V2GitHubScheduleError, .tooLarge)
+        }
+        for response in [
+            Reply.schedule(Data((text + "x").utf8), sha: sha),
+            .json(["type": "file", "sha": sha, "size": 1_000_001, "encoding": "none", "content": ""])
+        ] {
+            let oversized = ScriptedTransport { _ in response }
+            do {
+                _ = try await V2GitHubScheduleClient(location: location, token: "test", transport: oversized).read()
+                XCTFail("Oversized content should not look like a transient failure")
+            } catch V2GitHubScheduleError.tooLarge {}
+            catch { XCTFail("Unexpected failure \(error)") }
+        }
+    }
+
     func testContentsDirectoryLimitDoesNotBecomeACompleteSearch() async throws {
         let entries = (0..<1_000).map { index in
             Node(path: "file-\(index).md", type: "file", mode: "100644", size: 1).json

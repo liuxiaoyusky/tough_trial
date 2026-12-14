@@ -227,17 +227,57 @@ final class V2TaskActionTests: XCTestCase {
         XCTAssertEqual(assistant.snapshot.tasks, snapshot.tasks)
     }
 
-    func testReceiptLookupsUseFirstDuplicateAndUndoProtectsExecutionChanges() throws {
+    func testProposalUndoKeepsNewDailyOccurrenceAndRemovesOnlyExplicitAdditions() throws {
+        let first = engine()
+        let rule = try first.createRecurringRule(title: "早餐", timeZoneIdentifier: "UTC", at: now)
+        var initial = first.snapshot
+        let existing = V2PlanItem(id: "prior", date: now, taskID: "other", title: "原计划")
+        initial.planItems.append(existing)
+        let e = V2Engine(snapshot: initial)
+        let tomorrow = now.addingTimeInterval(86_400)
+        let receipt = try e.applyScheduleProposal(.init(summary: "一起安排", operations: [
+            .init(kind: .reschedulePlanItem, targetID: "prior", title: "改时间"),
+            .init(kind: .updateTask, targetID: "other", note: "保留原编号"),
+            .init(kind: .createTask, localID: "new", title: "第一版"),
+            .init(kind: .updateTask, localID: "new", title: "最终版"),
+            .init(kind: .completeTask, targetID: rule.taskID),
+            .init(kind: .scheduleTask, localID: "new", day: "2026-12-14")
+        ]), requestID: "mixed", at: tomorrow, calendar: calendar)
+        let task = try XCTUnwrap(e.snapshot.tasks.last)
+        let daily = try XCTUnwrap(e.dailyPlanItem(taskID: rule.taskID, at: tomorrow))
+        let newPlan = try XCTUnwrap(e.snapshot.planItems.last)
+        XCTAssertEqual(task.title, "最终版")
+        XCTAssertEqual(newPlan.taskID, task.id)
+        guard receipt.changes.count == 5 else { return XCTFail("应保留两个任务和三条计划的变动") }
+        XCTAssertEqual(receipt.changes.map(\.entityID), ["other", task.id, "prior", daily.id, newPlan.id])
+        XCTAssertNil(receipt.changes[1].beforeTask)
+        XCTAssertEqual(receipt.changes[1].afterTask, task)
+        XCTAssertEqual(receipt.changes[2].beforePlanItem, existing)
+        XCTAssertNil(receipt.changes[4].beforePlanItem)
+        var planned = daily
+        planned.status = .planned
+        XCTAssertEqual(daily.status, .completed)
+        XCTAssertEqual(receipt.changes[3].beforePlanItem, planned)
+        try e.undoScheduleReceipt(id: receipt.id, at: tomorrow)
+        XCTAssertEqual(e.snapshot.tasks, initial.tasks)
+        XCTAssertEqual(e.snapshot.planItems, initial.planItems + [planned])
+    }
+
+    func testReceiptsRejectAmbiguousTaskWritesAndUndoProtectsExecutionChanges() throws {
         var snapshot = engine().snapshot
         snapshot.tasks[1].parentID = "parent"
         var duplicate = snapshot.tasks[1]
         duplicate.title = "Duplicate child"
         snapshot.tasks.append(duplicate)
         let e = V2Engine(snapshot: snapshot)
-        let receipt = try e.applyScheduleProposal(.init(summary: "Edit first child", operations: [
+        XCTAssertThrowsError(try e.applyScheduleProposal(.init(summary: "Edit ambiguous child", operations: [
             .init(kind: .updateTask, targetID: "child", title: "Edited")
-        ]), requestID: "first-child", at: now, expectedSnapshot: snapshot)
-        XCTAssertEqual(receipt.changes.map(\.beforeTask), [snapshot.tasks[1]])
+        ]), requestID: "first-child", at: now, expectedSnapshot: snapshot))
+        XCTAssertEqual(e.snapshot, snapshot)
+        let receipt = try e.applyScheduleProposal(.init(summary: "Edit other", operations: [
+            .init(kind: .updateTask, targetID: "other", title: "Edited")
+        ]), requestID: "other", at: now, expectedSnapshot: snapshot)
+        XCTAssertEqual(receipt.changes.map(\.beforeTask), [snapshot.tasks[2]])
         XCTAssertEqual(e.snapshot.tasks.last, duplicate)
         try e.undoScheduleReceipt(id: receipt.id, at: now)
         XCTAssertEqual(e.snapshot.tasks, snapshot.tasks)
@@ -246,6 +286,7 @@ final class V2TaskActionTests: XCTestCase {
             startAt: now, endAt: now, endReason: .stopped, source: .normal)
         var second = first
         second.titleSnapshot = "Second"
+        snapshot.tasks.removeLast()
         snapshot.executionSegments = [first, second]
         let withHistory = V2Engine(snapshot: snapshot)
         let historyReceipt = try withHistory.applyScheduleProposal(.init(summary: "Change title", operations: [
@@ -259,7 +300,7 @@ final class V2TaskActionTests: XCTestCase {
         XCTAssertEqual(withHistory.snapshot, beforeUndo)
     }
 
-    func testLegacyUndoCanRemoveDuplicateRowsThenRestoreTheSameIDInOrder() throws {
+    func testLegacyUndoRequiresUniqueRowsBeforeRestoringTheSameIDInOrder() throws {
         var snapshot = engine().snapshot
         let child = snapshot.tasks[1]
         var duplicate = child
@@ -273,8 +314,30 @@ final class V2TaskActionTests: XCTestCase {
         ], createdAt: now)
         snapshot.scheduleReceipts = [receipt]
         let e = V2Engine(snapshot: snapshot)
-        try e.undoScheduleReceipt(id: receipt.id, at: now)
-        XCTAssertEqual(e.snapshot.tasks, [snapshot.tasks[0], snapshot.tasks[3], restoredChild])
+        XCTAssertThrowsError(try e.undoScheduleReceipt(id: receipt.id, at: now)) {
+            XCTAssertEqual($0 as? V2EngineError, .scheduleReceiptConflict(child.id))
+        }
+        XCTAssertEqual(e.snapshot, snapshot)
+        snapshot.tasks.remove(at: 2)
+        let unambiguous = V2Engine(snapshot: snapshot)
+        try unambiguous.undoScheduleReceipt(id: receipt.id, at: now)
+        XCTAssertEqual(unambiguous.snapshot.tasks, [snapshot.tasks[0], snapshot.tasks[2], restoredChild])
+    }
+
+    func testUndoStillRejectsAnUnrelatedDanglingHistoricalPlan() throws {
+        let e = engine()
+        let receipt = try e.setTaskCompletion(taskID: "child", completed: true, at: now, calendar: calendar)
+        var legacy = e.snapshot
+        legacy.planItems = [.init(id: "today", date: now, taskID: "other", title: "Today"),
+                            .init(id: "old", date: now.addingTimeInterval(-86400), taskID: "missing", title: "Old")]
+        let reopened = V2Engine(snapshot: legacy)
+        let before = reopened.snapshot
+        let revision = reopened.revision
+        XCTAssertThrowsError(try reopened.undoScheduleReceipt(id: receipt.id, at: now.addingTimeInterval(1))) {
+            XCTAssertEqual($0 as? V2EngineError, .scheduleReceiptDanglingReference("old"))
+        }
+        XCTAssertEqual(reopened.snapshot, before)
+        XCTAssertEqual(reopened.revision, revision)
     }
 
     func testUndoCannotRestoreAParentThatHasSinceBecomeADescendant() throws {

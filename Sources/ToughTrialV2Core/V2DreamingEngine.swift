@@ -62,6 +62,7 @@ public enum V2DreamingEngine {
         var executionDays = Set<Date>()
         for segment in snapshot.executionSegments {
             let segmentEnd = min(segment.endAt ?? now, windowEnd)
+            guard segmentEnd > windowStart, segment.startAt < windowEnd else { continue }
             var day = max(calendar.startOfDay(for: segment.startAt), windowStart)
             guard segmentEnd > day else { continue }
             while day < segmentEnd, day < windowEnd {
@@ -73,7 +74,7 @@ public enum V2DreamingEngine {
 
         let planningDays = Set(
             snapshot.planItems.compactMap { item -> Date? in
-                guard item.status != .canceled else { return nil }
+                guard item.status != .canceled, item.date >= windowStart, item.date < windowEnd else { return nil }
                 let day = calendar.startOfDay(for: item.date)
                 guard day >= windowStart, day <= today else { return nil }
                 return day

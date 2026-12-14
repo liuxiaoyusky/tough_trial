@@ -14,6 +14,7 @@ public enum V2GrowthTreeLayout {
         public let executable: Bool
         public let colorKey: String
         public let children: [Node]
+        fileprivate let progress: (completed: Int, total: Int)
 
         public init(
             id: String,
@@ -31,6 +32,29 @@ public enum V2GrowthTreeLayout {
             self.countsTowardProgress = countsTowardProgress
             self.colorKey = colorKey ?? id
             self.children = children
+            // A redraw asks for every branch. Sum each immutable subtree once.
+            if !countsTowardProgress {
+                progress = (0, 0)
+            } else if children.isEmpty {
+                progress = (completed && executable ? 1 : 0, executable ? 1 : 0)
+            } else {
+                progress = children.reduce((0, 0)) { sum, child in
+                    (saturatedAdd(sum.0, child.progress.completed), saturatedAdd(sum.1, child.progress.total))
+                }
+            }
+        }
+
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            // SwiftUI compares the root on refresh, including deeply nested branches.
+            var pending = [(lhs, rhs)]
+            while let (a, b) = pending.popLast() {
+                guard a.id == b.id, a.title == b.title, a.completed == b.completed,
+                      a.countsTowardProgress == b.countsTowardProgress, a.executable == b.executable,
+                      a.colorKey == b.colorKey, a.children.count == b.children.count else { return false }
+                if a.children.isEmpty || a.children.sharesStorage(with: b.children) { continue }
+                for i in a.children.indices { pending.append((a.children[i], b.children[i])) }
+            }
+            return true
         }
     }
 
@@ -39,6 +63,7 @@ public enum V2GrowthTreeLayout {
         public let node: Node
         public let depth: Int
         public let parentID: String?
+        public let isExpanded: Bool
         public let x: Double
         public let y: Double
         public let angle: Double
@@ -54,6 +79,44 @@ public enum V2GrowthTreeLayout {
         public let width: Double
         public let height: Double
         public let depth: Int
+        fileprivate let indexByID: [String: Int]
+        fileprivate let batches: [Batch]
+
+        /// Preorder keeps nearby branches together. Skip a batch only if its
+        /// labels, anchors and incoming curves all miss the viewport.
+        public func forEachCandidate(
+            x: ClosedRange<Double>, y: ClosedRange<Double>, _ visit: (Int, Entry) -> Void
+        ) {
+            for batch in batches where x.overlaps(batch.x) && y.overlaps(batch.y) {
+                for i in batch.indices { visit(i, entries[i]) }
+            }
+        }
+
+        public func entry(id: String) -> Entry? {
+            indexByID[id].map { entries[$0] }
+        }
+    }
+
+    fileprivate struct Batch: Equatable, Sendable {
+        let indices: Range<Int>
+        let x: ClosedRange<Double>
+        let y: ClosedRange<Double>
+
+        init(_ indices: Range<Int>, entries: [Entry], indexByID: [String: Int]) {
+            self.indices = indices
+            var left = Double.infinity, top = Double.infinity
+            var right = -Double.infinity, bottom = -Double.infinity
+            for i in indices {
+                let entry = entries[i]
+                let parent = entries[entry.parentID.flatMap { indexByID[$0] } ?? i]
+                left = min(min(left, entry.labelX), min(entry.x, parent.x))
+                top = min(min(top, entry.labelY), min(entry.y, parent.y))
+                right = max(max(right, entry.labelX + entry.labelWidth), max(entry.x, parent.x))
+                bottom = max(max(bottom, entry.labelY + entry.labelHeight), max(entry.y, parent.y))
+            }
+            x = left...right
+            y = top...bottom
+        }
     }
 
     private struct FlatNode {
@@ -178,6 +241,7 @@ public enum V2GrowthTreeLayout {
                 node: entry.node,
                 depth: entry.depth,
                 parentID: entry.parentID,
+                isExpanded: !entry.node.children.isEmpty && expanded.contains(entry.node.id),
                 x: entry.x - left,
                 y: entry.y - top,
                 angle: entry.angle,
@@ -188,11 +252,17 @@ public enum V2GrowthTreeLayout {
                 labelHeight: entry.labelHeight
             )
         }
+        let indexByID = Dictionary(output.indices.lazy.map { (output[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        let batchSize = 16
+        let batches = stride(from: 0, to: output.count, by: batchSize).map { start in
+            Batch(start..<min(start + batchSize, output.count), entries: output, indexByID: indexByID)
+        }
         return Result(
             entries: output,
             width: right - left,
             height: bottom - top,
-            depth: (entries.map(\.depth).max() ?? -1) + 1
+            depth: (entries.map(\.depth).max() ?? -1) + 1,
+            indexByID: indexByID, batches: batches
         )
     }
 
@@ -200,20 +270,7 @@ public enum V2GrowthTreeLayout {
     /// independent from its descendants and therefore is ignored when it has
     /// children.
     public static func terminalProgress(_ node: Node) -> (completed: Int, total: Int) {
-        var completed = 0
-        var total = 0
-        var pending = [node]
-        while let current = pending.popLast() {
-            guard current.countsTowardProgress else { continue }
-            if current.children.isEmpty {
-                guard current.executable else { continue }
-                total = saturatedAdd(total, 1)
-                if current.completed { completed = saturatedAdd(completed, 1) }
-            } else {
-                pending.append(contentsOf: current.children.reversed())
-            }
-        }
-        return (completed, total)
+        node.progress
     }
 
     private static func flatten(_ root: Node) -> [FlatNode] {
@@ -236,8 +293,16 @@ public enum V2GrowthTreeLayout {
     }
 
     private static func positionLabels(_ entries: inout [PositionedNode]) {
-        var labels: [LabelRect] = []
-        labels.reserveCapacity(entries.count)
+        // Include the spacing in each label's grid coverage. Buckets only narrow
+        // the candidates; the original overlap test still decides every move.
+        struct Cell: Hashable { let x: Int, y: Int }
+        var cells: [Cell: [LabelRect]] = [:]
+        func columns(_ x: Double, _ width: Double) -> ClosedRange<Int> {
+            Int(floor(x / 256))...Int(floor((x + width + 12) / 256))
+        }
+        func rows(_ y: Double, _ height: Double) -> ClosedRange<Int> {
+            Int(floor(y / 64))...Int(floor((y + height + 10) / 64))
+        }
 
         for index in entries.indices {
             let entry = entries[index]
@@ -252,14 +317,27 @@ public enum V2GrowthTreeLayout {
             var y = entry.depth == 0 ? entry.y + 130 : isLeaf ? entry.y - height - 21 : entry.y + 14
             let step = height + 16
 
-            while labels.contains(where: { overlaps(x: x, y: y, width: width, height: height, $0) }) {
-                y -= step
+            let span = columns(x, width)
+            func occupied(_ y: Double) -> Bool {
+                for row in rows(y, height) {
+                    for col in span {
+                        if let nearby = cells[Cell(x: col, y: row)],
+                           nearby.contains(where: { overlaps(x: x, y: y, width: width, height: height, $0) }) {
+                            return true
+                        }
+                    }
+                }
+                return false
             }
+            while occupied(y) { y -= step }
             entries[index].labelX = x
             entries[index].labelY = y
             entries[index].labelWidth = width
             entries[index].labelHeight = height
-            labels.append(LabelRect(x: x, y: y, width: width, height: height))
+            let label = LabelRect(x: x, y: y, width: width, height: height)
+            for row in rows(y, height) {
+                for col in span { cells[Cell(x: col, y: row), default: []].append(label) }
+            }
         }
     }
 

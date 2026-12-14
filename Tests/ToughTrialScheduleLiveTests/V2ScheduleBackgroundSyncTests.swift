@@ -14,6 +14,60 @@ final class V2ScheduleBackgroundSyncTests: XCTestCase {
         return engine
     }
 
+    func testFileRestoreRefusesAmbiguousHistoryAndRecords() throws {
+        let original = try configured().snapshot
+        let before = try XCTUnwrap(original.scheduleDocumentState?.document)
+        var after = before
+        after.tasks[0].title = "Imported"
+        let version = V2ScheduleDocumentVersion(id: "file", createdAt: date, source: .fileImport, before: before, after: after)
+        for collision in ["version", "before", "after", "current"] {
+            var snapshot = original
+            snapshot.tasks = after.tasks
+            snapshot.scheduleDocumentState?.document = after
+            snapshot.scheduleDocumentState?.versions = [version]
+            switch collision {
+            case "version": snapshot.scheduleDocumentState?.versions.append(version)
+            case "before": snapshot.scheduleDocumentState?.versions[0].before.tasks.append(before.tasks[0])
+            case "after": snapshot.scheduleDocumentState?.versions[0].after.tasks.append(after.tasks[0])
+            default: snapshot.tasks.append(after.tasks[0])
+            }
+            let engine = V2Engine(snapshot: snapshot)
+            XCTAssertThrowsError(try engine.restoreScheduleDocumentVersion(id: "file"), collision)
+            XCTAssertEqual(engine.revision, 0, collision)
+            XCTAssertEqual(engine.snapshot, snapshot, collision)
+        }
+    }
+
+    func testFileRestoreKeepsUnrelatedOrderAndRejectsLaterRawTitleChanges() throws {
+        let writer = V2Engine()
+        let item = try writer.quickInsertTodayTask(title: "Original", at: date)
+        for title in ["Two", "Three", "Four"] { _ = try writer.createTask(title: title, at: date) }
+        let before = try writer.prepareScheduleDocument(timeZoneIdentifier: "UTC")
+        var after = before
+        after.tasks.removeSubrange(1...2)
+        after.planItems[0].title = "\u{e9}"
+        var snapshot = writer.snapshot
+        snapshot.tasks = after.tasks
+        snapshot.planItems = after.planItems
+        snapshot.scheduleDocumentState?.document = after
+        snapshot.scheduleDocumentState?.versions = [
+            .init(id: "file", createdAt: date, source: .fileImport, before: before, after: after)
+        ]
+        let engine = V2Engine(snapshot: snapshot)
+        let later = try engine.createTask(title: "Independent", at: date)
+        let restored = try engine.restoreScheduleDocumentVersion(id: "file")
+        XCTAssertEqual(restored.tasks.map(\.id), before.tasks.map(\.id) + [later.id])
+        XCTAssertEqual(restored.planItems, [item.planItem])
+
+        snapshot.planItems[0].title = "e\u{301}"
+        let newer = V2Engine(snapshot: snapshot)
+        XCTAssertThrowsError(try newer.restoreScheduleDocumentVersion(id: "file")) {
+            XCTAssertEqual($0 as? V2ScheduleDocumentError, .laterChanges)
+        }
+        XCTAssertEqual(newer.revision, 0)
+        XCTAssertEqual(Array(newer.snapshot.planItems[0].title.utf8), Array("e\u{301}".utf8))
+    }
+
     func testPreparationRunsOffMainAndPublishesOnOwner() async throws {
         let engine = try configured()
         var committed = [String]()
@@ -26,6 +80,46 @@ final class V2ScheduleBackgroundSyncTests: XCTestCase {
         }) { _ in Thread.isMainThread }
         XCTAssertFalse(onMain)
         XCTAssertEqual(committed, ["core.sync.begin"])
+    }
+
+    func testFileTransactionsRecheckAuthorizationAndKeepConcurrentEdits() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = V2JSONSnapshotStore(fileURL: directory.appendingPathComponent("local.json"))
+        let engine = try V2Engine.load(from: file)
+        _ = try engine.createTask(title: "Original", at: date)
+        let document = try await engine.prepareScheduleDocument(timeZoneIdentifier: "UTC", validate: {})
+        try await engine.recordScheduleFileWrite(document, bookmark: Data([1]), fileName: "a.md", at: date, validate: {})
+        var edited = document
+        edited.tasks[0].title = "From file"
+        let text = try await V2ScheduleMarkdown.encodeInBackground(edited)
+        let incoming = try await V2ScheduleMarkdown.decodeInBackground(text)
+        let start = engine.revision
+        do {
+            _ = try await engine.importScheduleDocument(incoming, expectedRevision: start, requestID: "r") {
+                _ = try engine.createTask(title: "In flight", at: self.date)
+            }
+            XCTFail("A read must not overwrite an edit made while preparing the merge")
+        } catch V2ScheduleDocumentError.stale {}
+        XCTAssertEqual(try file.load().tasks.map(\.title), ["Original", "In flight"])
+        XCTAssertEqual(engine.revision, start + 1)
+        let rev = engine.revision
+        let merged = try await engine.importScheduleDocument(incoming, expectedRevision: rev, requestID: "r", at: date, validate: {})
+        XCTAssertEqual(merged.tasks.map(\.title), ["From file", "In flight"])
+        _ = try await engine.importScheduleDocument(incoming, expectedRevision: rev, requestID: "r", at: date, validate: {})
+        XCTAssertEqual(engine.revision, rev + 1)
+        let bytes = try Data(contentsOf: file.fileURL)
+        do {
+            _ = try await engine.restoreScheduleDocumentVersion(id: "r") { throw CancellationError() }
+            XCTFail("Revoked authorization must stop publication")
+        } catch is CancellationError {}
+        XCTAssertEqual(try Data(contentsOf: file.fileURL), bytes)
+        XCTAssertEqual(engine.snapshot.tasks.first?.title, "From file")
+        _ = try await engine.restoreScheduleDocumentVersion(id: "r", at: date, validate: {})
+        let restored = try V2Engine.load(from: file).snapshot
+        XCTAssertEqual(restored.tasks.map(\.title), ["Original", "In flight"])
+        XCTAssertEqual(restored.scheduleDocumentState?.fileBaseline?.tasks.first?.title, "From file")
+        XCTAssertEqual(restored.scheduleDocumentState?.versions.map(\.source), [.fileImport, .restore])
     }
 
     func testRebaseBeforeBothCommitsPreservesLocalEditsAndDurableUndo() async throws {

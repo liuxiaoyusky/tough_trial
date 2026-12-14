@@ -97,6 +97,22 @@ public enum V2ScheduleMarkdown {
     private static let beginMarker = "<!-- tough-trial:begin owned -->"
     private static let endMarker = "<!-- tough-trial:end owned -->"
 
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    public static func decodeInBackground(_ markdown: String) async throws -> V2ScheduleDocument {
+        try Task.checkCancellation()
+        return try decode(markdown)
+    }
+
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    public static func encodeInBackground(_ document: V2ScheduleDocument) async throws -> String {
+        try Task.checkCancellation()
+        return try encode(document)
+    }
+
     public static func decode(_ markdown: String) throws -> V2ScheduleDocument {
         let normalized = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -1226,12 +1242,23 @@ private extension V2ScheduleMarkdown {
         return VisibleExecution(startAt: start, endAt: end, title: try visibleText(parts[1], kind: "execution"))
     }
 
-    static func parseDate(_ raw: String, timeZone: TimeZone) -> Date? {
+    // Retain at most the last day and clock format on each thread. Rule and
+    // document time zones can differ even within a single file.
+    static func localFormatter(_ format: String, timeZone: TimeZone) -> DateFormatter {
+        let key = "com.skyliu.toughtrial.schedule." + format
+        let storage = Thread.current.threadDictionary
+        if let cached = storage[key] as? DateFormatter, cached.timeZone == timeZone { return cached }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.dateFormat = format
+        storage[key] = formatter
+        return formatter
+    }
+
+    static func parseDate(_ raw: String, timeZone: TimeZone) -> Date? {
+        let formatter = localFormatter("yyyy-MM-dd", timeZone: timeZone)
         guard let date = formatter.date(from: raw), formatter.string(from: date) == raw else { return nil }
         return date
     }
@@ -1287,21 +1314,11 @@ private extension V2ScheduleMarkdown {
     }
 
     static func localDateString(_ date: Date, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        localFormatter("yyyy-MM-dd", timeZone: timeZone).string(from: date)
     }
 
     static func localTimeString(_ date: Date, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
+        localFormatter("HH:mm", timeZone: timeZone).string(from: date)
     }
 
     static func encodeISO(_ date: Date) -> String { V2ScheduleDateCoding.encode(date) }
@@ -1371,11 +1388,13 @@ private extension V2ScheduleMarkdown {
         }.joined()
     }
 
+    static let recordEntity = try! NSRegularExpression(pattern: "&(?:amp|lt|gt|#[0-9]+);")
+
     static func decodeRecordText(_ text: String) -> String {
-        let pattern = try! NSRegularExpression(pattern: "&(?:amp|lt|gt|#[0-9]+);")
+        guard text.utf8.contains(0x26) else { return text }
         let result = NSMutableString(string: text)
         // Match the original text once so a literal '&amp;lt;' never becomes '<'.
-        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+        for match in recordEntity.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             let token = (text as NSString).substring(with: match.range)
             let replacement: String
             switch token {

@@ -22,6 +22,70 @@ final class TaskWorkspaceTests: XCTestCase {
         XCTAssertEqual(V2TaskDocumentContent.split("仅标题").note, "")
     }
 
+    func testDisplayedTaskStaysOnItsPublishedRevisionUntilRefreshAndProtectsDraft() throws {
+        let workspace = try V2TaskWorkspace(directory: directory)
+        let task = try workspace.engine.createTask(title: "原文")
+        workspace.refresh()
+        XCTAssertTrue(workspace.select(task.id))
+        workspace.updateText("我的草稿", isComposing: true)
+        _ = try workspace.engine.updateTaskDocument(id: task.id, title: "外部修改", note: "", expectedTask: task)
+        XCTAssertTrue(workspace.hasExternalChange)
+        XCTAssertEqual(workspace.displayedTask(id: task.id), task)
+        workspace.refreshExternalChanges()
+        XCTAssertEqual(workspace.displayedTask(id: task.id)?.title, "外部修改")
+        XCTAssertEqual(workspace.draft?.text, "我的草稿")
+        XCTAssertTrue(workspace.isComposing)
+        try workspace.engine.archiveTask(id: task.id)
+        workspace.refreshExternalChanges()
+        XCTAssertNil(workspace.displayedTask(id: task.id))
+        XCTAssertEqual(workspace.draft?.text, "我的草稿")
+    }
+
+    func testOpeningWorkspaceRestoresDraftAndPreservesTheCurrentWriter() async throws {
+        let first = try V2TaskWorkspace(directory: directory)
+        XCTAssertTrue(first.beginNew())
+        first.updateText("标题\n原文")
+        XCTAssertTrue(first.save())
+        first.updateText("标题\n未提交的修改")
+        // Compare both readers at the persisted date precision.
+        let persisted = try V2TaskWorkspace(directory: directory)
+        let opened = try await V2TaskWorkspace(opening: directory)
+        XCTAssertEqual(opened.tasks, persisted.tasks)
+        XCTAssertEqual(opened.draft, persisted.draft)
+        XCTAssertEqual(opened.tasks.first?.id, first.tasks.first?.id)
+        XCTAssertEqual(opened.draft?.text, first.draft?.text)
+        XCTAssertTrue(opened.hasChanges)
+        XCTAssertEqual(opened.lastReceiptID, first.lastReceiptID)
+        first.updateText("标题\n后来保存")
+        XCTAssertTrue(first.save())
+        XCTAssertFalse(opened.save())
+        XCTAssertEqual(opened.draft?.text, "标题\n未提交的修改")
+        let current = try await V2TaskWorkspace(opening: directory)
+        XCTAssertEqual(current.tasks.first?.note, "后来保存")
+    }
+
+    func testOpeningCancelledOrUnreadableWorkspaceDoesNotCreateAnEmptyReplacement() async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("v2-snapshot.json")
+        let broken = Data("{\"tasks\":[".utf8)
+        try broken.write(to: url)
+        do {
+            _ = try await V2TaskWorkspace(opening: directory)
+            XCTFail("An unreadable file must stay protected")
+        } catch is DecodingError {}
+        XCTAssertEqual(try Data(contentsOf: url), broken)
+
+        let task = Task { @MainActor in
+            _ = try await V2TaskWorkspace(opening: directory)
+        }
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("A cancelled open must not publish a workspace")
+        } catch is CancellationError {}
+        XCTAssertEqual(try Data(contentsOf: url), broken)
+    }
+
     func testCreateEditReloadAndUndoPreserveIdentityAndPlacement() throws {
         let workspace = try V2TaskWorkspace(directory: directory)
         XCTAssertTrue(workspace.beginNew())

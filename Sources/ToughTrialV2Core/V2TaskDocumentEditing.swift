@@ -29,6 +29,7 @@ public extension V2Engine {
                             classification: V2TaskClassification? = nil,
                             expectedTask: V2Task? = nil, at date: Date = Date()) throws -> V2ScheduleReceipt {
         try commit(modules: ["core.tasks"], commandID: "core.tasks.update") { snapshot in
+            try self.requireUnambiguousTaskID(id)
             guard let index = snapshot.tasks.firstIndex(where: { $0.id == id }) else {
                 throw V2EngineError.taskNotFound(id)
             }

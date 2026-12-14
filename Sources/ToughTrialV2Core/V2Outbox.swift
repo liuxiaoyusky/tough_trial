@@ -31,14 +31,26 @@ public struct V2OutboxJob: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+extension V2AppSnapshot {
+    func tasksOrPlansDiffer(from old: Self) -> Bool {
+        if tasks != old.tasks || planItems != old.planItems { return true }
+        // A plan has no updatedAt. A new array can compare equal even after
+        // changing the UTF-8 spelling of its text. Match the saved pages and undo.
+        return !planItems.sharesStorage(with: old.planItems)
+            && !planItems.elementsEqual(old.planItems, by: V2PlanItem.sameStoredValue)
+    }
+}
+
 public enum V2OutboxPolicy {
     public static func enqueue(_ kind: V2OutboxJob.Kind, into snapshot: inout V2AppSnapshot, at date: Date) {
         snapshot.outbox.removeAll { $0.kind == kind }
         snapshot.outbox.append(.init(kind: kind, at: date))
     }
 
-    public static func enqueueChanges(from old: V2AppSnapshot, into next: inout V2AppSnapshot, at date: Date) {
-        if old.tasks != next.tasks || old.planItems != next.planItems {
+    @discardableResult
+    public static func enqueueChanges(from old: V2AppSnapshot, into next: inout V2AppSnapshot, at date: Date) -> Bool {
+        let tasksOrPlansChanged = next.tasksOrPlansDiffer(from: old)
+        if tasksOrPlansChanged {
             enqueue(.taskReminders, into: &next, at: date)
             // A saved destination is not permission for the first upload.
             if let github = next.scheduleDocumentState?.github,
@@ -50,6 +62,7 @@ public enum V2OutboxPolicy {
         if old.capture.finance?.plans != next.capture.finance?.plans {
             enqueue(.financeReminders, into: &next, at: date)
         }
+        return tasksOrPlansChanged
     }
 
     /// Completion of an old job must never acknowledge a newer business edit.

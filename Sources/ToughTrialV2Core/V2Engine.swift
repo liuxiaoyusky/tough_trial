@@ -36,25 +36,245 @@ public enum V2EngineError: Error, Equatable, Sendable {
 }
 
 public final class V2Engine {
-    public private(set) var snapshot: V2AppSnapshot {
-        didSet {
-            revision &+= 1
-            let previous = oldValue.scheduleDocumentState?.github
-            let current = snapshot.scheduleDocumentState?.github
-            if previous?.location != current?.location || previous?.activeAttemptID != current?.activeAttemptID {
-                scheduleSyncRevision &+= 1
+    public private(set) var snapshot: V2AppSnapshot
+
+    private func saveAndPublish(
+        _ next: V2AppSnapshot, tasksOrPlansChanged: Bool, prepared: V2SnapshotImage? = nil
+    ) throws {
+        let priorImage = savedFile?.image
+        try save(next, prepared: prepared)
+        revision &+= 1
+        // Retain offsets only. Titles, times and completion states come from the new rows.
+        let samePlanRows: Bool
+        if snapshot.planItems.sharesStorage(with: next.planItems) {
+            samePlanRows = true
+        } else if let priorImage, let current = savedFile?.image,
+                  priorImage.snapshot.planItems.sharesStorage(with: snapshot.planItems),
+                  current.snapshot.planItems.sharesStorage(with: next.planItems) {
+            samePlanRows = current.hasSamePlanSelection(as: priorImage)
+        } else {
+            samePlanRows = false
+        }
+        if !samePlanRows {
+            plansByTask = nil
+            dayPlans = nil
+            dailyTaskPlans = nil
+        }
+        if tasksOrPlansChanged {
+            if !snapshot.tasks.sameOrderedIDs(as: next.tasks, idAt: { $0[$1].id }) {
+                taskIdentityRevision &+= 1
+                positions = nil
+            } else if !samePlanRows, positions != nil, !snapshot.planItems.sameOrderedIDs(as: next.planItems, idAt: { $0[$1].id }) {
+                positions = nil
             }
         }
+        // Receipts, outbox acknowledgements and sync bookkeeping are commits,
+        // but they do not change the task, timer or schedule projection.
+        let executionChanged = snapshot.executionSegments != next.executionSegments
+        if positions == nil || !samePlanRows || executionChanged {
+            undoLinksValidated = false
+        }
+        if executionChanged {
+            dayExecutions = nil
+            uniqueExecutionIDs = nil
+        }
+        if executionChanged || tasksOrPlansChanged || snapshot.recurringRules != next.recurringRules
+            || snapshot.taskContexts != next.taskContexts || snapshot.planDrafts != next.planDrafts
+            || snapshot.activityTags != next.activityTags || snapshot.explorationQuestions != next.explorationQuestions
+            || snapshot.explorationLegacyMigrationCompleted != next.explorationLegacyMigrationCompleted {
+            workspaceRevision &+= 1
+        }
+        let previous = snapshot.scheduleDocumentState?.github
+        let current = next.scheduleDocumentState?.github
+        if previous?.location != current?.location || previous?.activeAttemptID != current?.activeAttemptID {
+            scheduleSyncRevision &+= 1
+        }
+        snapshot = next
     }
     // Detect a changed binding (A -> B -> A) or a completed attempt (idle -> active -> idle).
     private var scheduleSyncRevision: UInt64 = 0
     /// Local invalidation token. Only changes after a successful commit.
     public private(set) var revision: UInt64 = 0
+    public private(set) var workspaceRevision: UInt64 = 0
+    public private(set) var taskIdentityRevision: UInt64 = 0
 
     private let store: V2JSONSnapshotStore?
     private var savedFile: V2JSONSnapshotStore.SavedFile?
     private var injectedBaseline: V2AppSnapshot?
     private let commitLock = NSRecursiveLock()
+    private var dayExecutions: V2DayExecutions?
+    private var dayPlans: V2DayPlans?
+    private var dailyTaskPlans: V2DailyTaskPlans?
+    private var uniqueExecutionIDs: Bool?
+    private var positions: V2SchedulePositions?
+    // Protected by commitLock. Only a full undo check can establish this for
+    // the current task/plan IDs, plan owners and execution references.
+    var undoLinksValidated = false
+    private var plansByTask: [String: [Int]]?
+
+    var schedulePositions: V2SchedulePositions {
+        commitLock.withLock {
+            if let positions { return positions }
+            let index = V2SchedulePositions(tasks: snapshot.tasks, plans: snapshot.planItems)
+            positions = index
+            return index
+        }
+    }
+
+    public func task(id: String) -> V2Task? {
+        commitLock.withLock { schedulePositions.tasks[id].map { snapshot.tasks[$0] } }
+    }
+
+    public var duplicateTaskIDs: Set<String> { schedulePositions.duplicateTasks }
+
+    func requireUnambiguousTaskID(_ id: String) throws {
+        if duplicateTaskIDs.contains(id) {
+            throw V2EngineError.invalidScheduleOperation("任务编号重复，无法确定要修改的任务，已保留原有数据。")
+        }
+    }
+
+    func planIndices(forTaskID id: String) -> [Int] {
+        commitLock.withLock {
+            if plansByTask == nil {
+                var index: [String: [Int]] = [:]
+                snapshot.planItems.withUnsafeBufferPointer { plans in
+                    for i in plans.indices {
+                        if let taskID = plans[i].taskID { index[taskID, default: []].append(i) }
+                    }
+                }
+                plansByTask = index
+            }
+            return plansByTask?[id] ?? []
+        }
+    }
+
+    /// Keep source order and include canceled plans so their reminders can be removed.
+    public func planItems(forTaskID id: String) -> [V2PlanItem] {
+        commitLock.withLock {
+            planIndices(forTaskID: id).map { snapshot.planItems[$0] }
+        }
+    }
+
+    public func dailyPlanItem(id: String) -> V2PlanItem? {
+        guard let plan = try? planItemForAction(id: id), plan.dailyOccurrence != nil else { return nil }
+        return plan
+    }
+
+    /// A row and its undo receipt must identify the same plan, even in a legacy file.
+    public func planItemForAction(id: String) throws -> V2PlanItem {
+        try commitLock.withLock {
+            let positions = schedulePositions
+            guard let index = positions.plans[id] else { throw V2EngineError.planItemNotFound(id) }
+            if positions.duplicatePlans.contains(id) {
+                throw V2EngineError.invalidScheduleOperation("计划编号重复，无法确定要修改的记录，已保留原有数据。")
+            }
+            return snapshot.planItems[index]
+        }
+    }
+
+    static func uniquePlanIndex(in plans: [V2PlanItem], id: String) throws -> Int {
+        guard let index = plans.firstIndex(where: { $0.id == id }) else { throw V2EngineError.planItemNotFound(id) }
+        guard !plans[(index + 1)...].contains(where: { $0.id == id }) else {
+            throw V2EngineError.invalidScheduleOperation("计划编号重复，无法确定要修改的记录，已保留原有数据。")
+        }
+        return index
+    }
+
+    // Called under the commit lock before changing any plans. Old documents
+    // with repeated IDs still use the first non-canceled occurrence.
+    private func executionPlan(id: String) throws -> V2PlanItem {
+        let plans = schedulePositions.plans
+        if plans.count == snapshot.planItems.count {
+            if let i = plans[id], snapshot.planItems[i].status != .canceled { return snapshot.planItems[i] }
+        } else if let plan = snapshot.planItems.first(where: { $0.id == id && $0.status != .canceled }) {
+            return plan
+        }
+        throw V2EngineError.planItemNotFound(id)
+    }
+
+    private func executionIndex(id: String) throws -> Int {
+        if let index = dayExecutions?.firstRow[id] ?? snapshot.executionSegments.firstIndex(where: { $0.id == id }) {
+            return index
+        }
+        throw V2EngineError.segmentNotFound(id)
+    }
+
+    public func lifetimeDuration(taskID: String?, sessionID: String, through now: Date) -> TimeInterval {
+        commitLock.withLock {
+            if let history = dayExecutions {
+                if let taskID {
+                    return history.open.reduce(history.closedTotals[taskID] ?? 0) {
+                        $0 + ($1.taskID == taskID ? $1.duration(through: now) : 0)
+                    }
+                }
+                if let rows = history.sessionRows[sessionID] {
+                    return rows.reduce(0) { total, index in
+                        total + snapshot.executionSegments[index].duration(through: now)
+                    }
+                }
+            }
+            return snapshot.executionSegments.reduce(0) { total, segment in
+                let matches = taskID.map { segment.taskID == $0 } ?? (segment.logicalSessionID == sessionID)
+                return total + (matches ? segment.duration(through: now) : 0)
+            }
+        }
+    }
+
+    // A completion needs open and paused sessions, including any terminal records
+    // belonging to those sessions. Imported daily plans can also reference other rows.
+    func completionRows(taskID: String, imported: Set<String>) -> [Int] {
+        commitLock.withLock {
+            let segments = snapshot.executionSegments
+            if imported.isEmpty, let dayExecutions {
+                return dayExecutions.rowsByTask[taskID] ?? []
+            }
+            return segments.indices.filter {
+                segments[$0].taskID == taskID ||
+                    (!imported.isEmpty && segments[$0].createdFromPlanItemID.map(imported.contains) == true)
+            }
+        }
+    }
+
+    func hasUniqueExecutionIDs() -> Bool {
+        commitLock.withLock {
+            if let uniqueExecutionIDs { return uniqueExecutionIDs }
+            let segments = snapshot.executionSegments
+            if let dayExecutions { return dayExecutions.firstRow.count == segments.count }
+            let unique = Set(segments.indices.lazy.map { segments[$0].id }).count == segments.count
+            uniqueExecutionIDs = unique
+            return unique
+        }
+    }
+
+    func executionsForDay(_ day: Range<Date>) -> V2DayExecutions {
+        commitLock.withLock {
+            if let cached = dayExecutions, cached.day == day { return cached }
+            let result = V2DayExecutions(day: day, segments: snapshot.executionSegments)
+            dayExecutions = result
+            return result
+        }
+    }
+
+    func plansForDay(_ day: Range<Date>, date: Date, fallbackZone: TimeZone, sessionPlans: Set<String>) -> V2DayPlans {
+        commitLock.withLock {
+            if let cached = dayPlans, cached.day == day, cached.fallbackZone == fallbackZone,
+               cached.sessionPlans == sessionPlans,
+               cached.localDays.values.allSatisfy({ $0.start <= date && date < $0.end }) {
+                return cached
+            }
+            let result = V2DayPlans(day: day, date: date, fallbackZone: fallbackZone,
+                                    sessionPlans: sessionPlans, plans: snapshot.planItems)
+            dayPlans = result
+            return result
+        }
+    }
+
+    public func dailyTaskPresentation(at date: Date) -> [V2Task] {
+        commitLock.withLock {
+            snapshot.dailyTaskPresentation(at: date, segmentsByPlan: dayExecutions?.byPlan,
+                                           positions: positions, selection: &dailyTaskPlans)
+        }
+    }
     public var moduleRuntime: V2ModuleRuntime
     /// Host integration hook for trace projection. It is called only after a
     /// successful business snapshot save, so staged engines and failed writes
@@ -80,6 +300,21 @@ public final class V2Engine {
         let engine = V2Engine(snapshot: file.image.snapshot, store: store)
         engine.savedFile = file
         engine.injectedBaseline = nil
+        return engine
+    }
+
+    /// Build the history indexes before transferring the new engine to its UI owner.
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    public static func open(from store: V2JSONSnapshotStore) async throws -> sending V2Engine {
+        try Task.checkCancellation()
+        let engine = try load(from: store)
+        try Task.checkCancellation()
+        let now = Date()
+        _ = engine.todayPresentation(date: now, now: now, calendar: .current)
+        _ = engine.dailyTaskPresentation(at: now)
+        try Task.checkCancellation()
         return engine
     }
 
@@ -119,6 +354,7 @@ public final class V2Engine {
         let title = try normalizedTitle(title)
 
         return try commit(modules: ["core.tasks"], commandID: "core.tasks.create") { snapshot in
+            if let parentID { try self.requireUnambiguousTaskID(parentID) }
             let effectiveContextID = try Self.validatePlacement(
                 parentID: parentID,
                 contextID: contextID,
@@ -154,6 +390,8 @@ public final class V2Engine {
         let title = try normalizedTitle(title)
 
         return try commit(modules: ["core.tasks"], commandID: "core.tasks.update") { snapshot in
+            try self.requireUnambiguousTaskID(id)
+            if let parentID { try self.requireUnambiguousTaskID(parentID) }
             guard let index = snapshot.tasks.firstIndex(where: { $0.id == id }) else {
                 throw V2EngineError.taskNotFound(id)
             }
@@ -236,6 +474,7 @@ public final class V2Engine {
 
     public func archiveTask(id: String, at date: Date = Date()) throws {
         try commit(modules: ["core.tasks"], commandID: "core.tasks.archive") { snapshot in
+            try self.requireUnambiguousTaskID(id)
             guard let task = snapshot.tasks.first(where: { $0.id == id }) else {
                 throw V2EngineError.taskNotFound(id)
             }
@@ -306,14 +545,12 @@ public final class V2Engine {
 
     @discardableResult
     public func completePlanItem(id: String) throws -> V2PlanItem {
-        if snapshot.planItems.contains(where: { $0.id == id && $0.dailyOccurrence != nil }) {
+        if try planItemForAction(id: id).dailyOccurrence != nil {
             _ = try setDailyPlanStatus(planItemID: id, status: .completed)
-            return snapshot.planItems.first { $0.id == id }!
+            return try planItemForAction(id: id)
         }
         return try commit(modules: ["core.tasks"], commandID: "core.tasks.complete") { snapshot in
-            guard let index = snapshot.planItems.firstIndex(where: { $0.id == id }) else {
-                throw V2EngineError.planItemNotFound(id)
-            }
+            let index = try Self.uniquePlanIndex(in: snapshot.planItems, id: id)
             guard snapshot.planItems[index].status != .canceled else {
                 throw V2EngineError.planItemNotFound(id)
             }
@@ -324,14 +561,12 @@ public final class V2Engine {
 
     @discardableResult
     public func restorePlanItem(id: String) throws -> V2PlanItem {
-        if snapshot.planItems.contains(where: { $0.id == id && $0.dailyOccurrence != nil }) {
+        if try planItemForAction(id: id).dailyOccurrence != nil {
             _ = try setDailyPlanStatus(planItemID: id, status: .planned)
-            return snapshot.planItems.first { $0.id == id }!
+            return try planItemForAction(id: id)
         }
         return try commit(modules: ["core.tasks"], commandID: "core.tasks.restore") { snapshot in
-            guard let index = snapshot.planItems.firstIndex(where: { $0.id == id }) else {
-                throw V2EngineError.planItemNotFound(id)
-            }
+            let index = try Self.uniquePlanIndex(in: snapshot.planItems, id: id)
             guard snapshot.planItems[index].status != .canceled else {
                 throw V2EngineError.planItemNotFound(id)
             }
@@ -346,6 +581,7 @@ public final class V2Engine {
         at date: Date = Date(),
         finishExecution: Bool = true
     ) throws {
+        if let planItemID { _ = try planItemForAction(id: planItemID) }
         if let taskID, let plan = try resolvedDailyPlan(taskID: taskID, suppliedPlanID: planItemID, at: date) {
             _ = try setDailyPlanStatus(planItemID: plan.id, status: .completed, at: date)
             return
@@ -357,9 +593,8 @@ public final class V2Engine {
         }
         try commit(modules: ["core.tasks"], commandID: "core.tasks.complete") { snapshot in
             if let planItemID {
-                guard let index = snapshot.planItems.firstIndex(where: {
-                    $0.id == planItemID && $0.status != .canceled
-                }) else {
+                let index = try Self.uniquePlanIndex(in: snapshot.planItems, id: planItemID)
+                guard snapshot.planItems[index].status != .canceled else {
                     throw V2EngineError.planItemNotFound(planItemID)
                 }
                 guard snapshot.planItems[index].taskID == taskID else {
@@ -398,15 +633,15 @@ public final class V2Engine {
         taskID: String?,
         at date: Date = Date()
     ) throws {
+        if let planItemID { _ = try planItemForAction(id: planItemID) }
         if let taskID, let plan = try resolvedDailyPlan(taskID: taskID, suppliedPlanID: planItemID, at: date) {
             _ = try setDailyPlanStatus(planItemID: plan.id, status: .planned, at: date)
             return
         }
         try commit(modules: ["core.tasks"], commandID: "core.tasks.restore") { snapshot in
             if let planItemID {
-                guard let index = snapshot.planItems.firstIndex(where: {
-                    $0.id == planItemID && $0.status != .canceled
-                }) else {
+                let index = try Self.uniquePlanIndex(in: snapshot.planItems, id: planItemID)
+                guard snapshot.planItems[index].status != .canceled else {
                     throw V2EngineError.planItemNotFound(planItemID)
                 }
                 guard snapshot.planItems[index].taskID == taskID else {
@@ -502,23 +737,20 @@ public final class V2Engine {
             throw V2EngineError.taskCompleted(taskID!)
         }
         let createdFromPlanItemID = dailyPlan?.id ?? createdFromPlanItemID
-        return try commit(modules: ["core.tasks"], commandID: "core.tasks.startExecution") { snapshot in
+        return try commitTimer("core.tasks.startExecution") { snapshot in
             if let createdFromPlanItemID {
-                guard let planItem = snapshot.planItems.first(where: {
-                    $0.id == createdFromPlanItemID && $0.status != .canceled
-                }) else {
-                    throw V2EngineError.planItemNotFound(createdFromPlanItemID)
-                }
+                let planItem = try self.executionPlan(id: createdFromPlanItemID)
                 guard planItem.taskID == taskID else {
                     throw V2EngineError.planExecutionMismatch(createdFromPlanItemID)
                 }
             }
             let linkedTaskIndex = try Self.executableTaskIndex(taskID: taskID, snapshot: snapshot)
-            try Self.requireSingleExecution(in: snapshot)
-            if let running = snapshot.executionSegments.first(where: {
-                $0.endAt == nil && (taskID != nil ? $0.taskID == taskID : $0.taskID == nil && $0.titleSnapshot == title && $0.source == source)
-                    && (dailyPlan == nil || $0.createdFromPlanItemID == dailyPlan?.id)
-            }) { return running }
+            let current = try self.singleRunningExecution()
+            if let running = current?.segment,
+               taskID != nil ? running.taskID == taskID : running.taskID == nil && running.titleSnapshot == title && running.source == source,
+               dailyPlan == nil || running.createdFromPlanItemID == dailyPlan?.id {
+                return running
+            }
 
             let fallbackTitle = linkedTaskIndex.map { snapshot.tasks[$0].title } ?? ""
             let titleSnapshot = try normalizedTitle(dailyPlan?.title ?? (title.isEmpty ? fallbackTitle : title))
@@ -533,7 +765,8 @@ public final class V2Engine {
                 createdFromPlanItemID: createdFromPlanItemID,
                 note: note
             )
-            try Self.pauseOpenExecutions(in: &snapshot, at: date)
+            snapshot.executionSegments.reserveCapacity(snapshot.executionSegments.count + 1)
+            if let current { try Self.pauseOpenExecution(in: &snapshot, at: date, index: current.index) }
             snapshot.executionSegments.append(segment)
 
             if let linkedTaskIndex, dailyPlan == nil {
@@ -569,7 +802,8 @@ public final class V2Engine {
         sessionID: String,
         at date: Date = Date()
     ) throws -> V2ExecutionSegment {
-        guard let segment = snapshot.executionSegments.first(where: {
+        commitLock.lock(); defer { commitLock.unlock() }
+        guard let segment = (dayExecutions?.open ?? snapshot.executionSegments).first(where: {
             $0.logicalSessionID == sessionID && $0.endAt == nil
         }) else {
             throw V2EngineError.segmentNotFound(sessionID)
@@ -582,28 +816,21 @@ public final class V2Engine {
         after segmentID: String,
         at date: Date = Date()
     ) throws -> V2ExecutionSegment {
-        try commit(modules: ["core.tasks"], commandID: "core.tasks.resumeExecution") { snapshot in
-            guard let previous = snapshot.executionSegments.first(where: { $0.id == segmentID }) else {
-                throw V2EngineError.segmentNotFound(segmentID)
+        try commitTimer("core.tasks.resumeExecution") { snapshot in
+            let previous = snapshot.executionSegments[try self.executionIndex(id: segmentID)]
+            if let id = previous.taskID { try self.requireUnambiguousTaskID(id) }
+            let current = try self.singleRunningExecution()
+            if let running = current?.segment,
+               running.logicalSessionID == previous.logicalSessionID ||
+                (previous.taskID != nil && running.taskID == previous.taskID && running.createdFromPlanItemID == previous.createdFromPlanItemID) {
+                return running
             }
-            try Self.requireSingleExecution(in: snapshot)
-            if let running = snapshot.executionSegments.first(where: {
-                $0.endAt == nil && ($0.logicalSessionID == previous.logicalSessionID || (previous.taskID != nil && $0.taskID == previous.taskID && $0.createdFromPlanItemID == previous.createdFromPlanItemID))
-            }) { return running }
             guard previous.endAt != nil, previous.endReason == .paused else {
                 throw V2EngineError.taskNotPaused(previous.taskID ?? previous.logicalSessionID)
             }
-            guard !snapshot.executionSegments.contains(where: {
-                $0.logicalSessionID == previous.logicalSessionID && $0.endAt == nil
-            }) else {
-                throw V2EngineError.taskAlreadyRunning(previous.taskID ?? previous.logicalSessionID)
-            }
-
             let taskIndex = try Self.executableTaskIndex(taskID: previous.taskID, snapshot: snapshot)
             if let planID = previous.createdFromPlanItemID {
-                guard let plan = snapshot.planItems.first(where: { $0.id == planID && $0.status != .canceled }) else {
-                    throw V2EngineError.planItemNotFound(planID)
-                }
+                let plan = try self.executionPlan(id: planID)
                 guard plan.taskID == previous.taskID else { throw V2EngineError.planExecutionMismatch(planID) }
                 if plan.dailyOccurrence != nil, plan.status == .completed || plan.status == .notCompleted {
                     throw V2EngineError.taskCompleted(previous.taskID ?? planID)
@@ -613,14 +840,15 @@ public final class V2Engine {
                 id: UUID().uuidString,
                 sessionID: previous.logicalSessionID,
                 taskID: previous.taskID,
-                titleSnapshot: previous.createdFromPlanItemID.flatMap { id in snapshot.planItems.first { $0.id == id && $0.dailyOccurrence != nil }?.title }
+                titleSnapshot: previous.createdFromPlanItemID.flatMap { self.dailyPlanItem(id: $0)?.title }
                     ?? taskIndex.map { snapshot.tasks[$0].title } ?? previous.titleSnapshot,
                 startAt: date,
                 source: previous.source,
                 createdFromPlanItemID: previous.createdFromPlanItemID,
                 note: previous.note
             )
-            try Self.pauseOpenExecutions(in: &snapshot, at: date)
+            snapshot.executionSegments.reserveCapacity(snapshot.executionSegments.count + 1)
+            if let current { try Self.pauseOpenExecution(in: &snapshot, at: date, index: current.index) }
             snapshot.executionSegments.append(segment)
             if let taskIndex, !snapshot.recurringRules.contains(where: { $0.taskID == snapshot.tasks[taskIndex].id }) {
                 snapshot.tasks[taskIndex].status = .active
@@ -635,7 +863,8 @@ public final class V2Engine {
         sessionID: String,
         at date: Date = Date()
     ) throws -> V2ExecutionSegment {
-        guard let latest = snapshot.executionSegments
+        commitLock.lock(); defer { commitLock.unlock() }
+        guard let latest = dayExecutions?.latest[sessionID]?.segment ?? snapshot.executionSegments
             .filter({ $0.logicalSessionID == sessionID })
             .max(by: V2ExecutionSegment.precedes) else {
             throw V2EngineError.segmentNotFound(sessionID)
@@ -644,8 +873,8 @@ public final class V2Engine {
     }
 
     public func stopExecutionSession(sessionID: String, at date: Date = Date()) throws {
-        try commit(modules: ["core.tasks"], commandID: "core.tasks.stopExecution") { snapshot in
-            guard let index = snapshot.executionSegments.indices
+        try commitTimer("core.tasks.stopExecution") { snapshot in
+            guard let index = self.dayExecutions?.latest[sessionID]?.index ?? snapshot.executionSegments.indices
                 .filter({ snapshot.executionSegments[$0].logicalSessionID == sessionID })
                 .max(by: {
                     V2ExecutionSegment.precedes(snapshot.executionSegments[$0], snapshot.executionSegments[$1])
@@ -661,7 +890,7 @@ public final class V2Engine {
             } else if snapshot.executionSegments[index].endReason != .paused {
                 throw V2EngineError.segmentAlreadyClosed(snapshot.executionSegments[index].id)
             }
-            let isDaily = snapshot.planItems.contains { $0.id == snapshot.executionSegments[index].createdFromPlanItemID && $0.dailyOccurrence != nil }
+            let isDaily = snapshot.executionSegments[index].createdFromPlanItemID.flatMap { self.dailyPlanItem(id: $0) } != nil
             if (snapshot.executionSegments[index].timeCorrections != nil || isDaily) && snapshot.executionSegments[index].endReason == .paused {
                 let previous = snapshot.executionSegments[index]
                 guard date >= (previous.endAt ?? previous.startAt) else { throw V2EngineError.invalidSegmentEnd }
@@ -687,8 +916,7 @@ public final class V2Engine {
     public func resumeTaskExecution(taskID: String, at date: Date = Date()) throws -> V2ExecutionSegment {
         if let plan = try resolvedDailyPlan(taskID: taskID, at: date) {
             guard plan.status != .completed && plan.status != .notCompleted else { throw V2EngineError.taskCompleted(taskID) }
-            try Self.requireSingleExecution(in: snapshot)
-            if let running = snapshot.executionSegments.first(where: { $0.createdFromPlanItemID == plan.id && $0.endAt == nil }) { return running }
+            if let running = try singleRunningExecution()?.segment, running.createdFromPlanItemID == plan.id { return running }
             if let latest = snapshot.executionSegments.filter({ $0.createdFromPlanItemID == plan.id }).max(by: V2ExecutionSegment.precedes),
                latest.endReason == .paused {
                 return try resumeExecution(after: latest.id, at: date)
@@ -698,8 +926,7 @@ public final class V2Engine {
         guard let task = snapshot.tasks.first(where: { $0.id == taskID }) else {
             throw V2EngineError.taskNotFound(taskID)
         }
-        try Self.requireSingleExecution(in: snapshot)
-        if let running = snapshot.executionSegments.first(where: { $0.taskID == taskID && $0.endAt == nil }) { return running }
+        if let running = try singleRunningExecution()?.segment, running.taskID == taskID { return running }
         guard task.status == .paused else {
             throw V2EngineError.taskNotPaused(taskID)
         }
@@ -715,14 +942,15 @@ public final class V2Engine {
     }
 
     public func openExecutionSegments() -> [V2ExecutionSegment] {
-        snapshot.executionSegments
-            .filter { $0.endAt == nil }
-            .sorted { $0.startAt < $1.startAt }
+        commitLock.withLock {
+            let open = dayExecutions?.open ?? snapshot.executionSegments.filter { $0.endAt == nil }
+            return open.sorted { $0.startAt < $1.startAt }
+        }
     }
 
     public func executionSegments(on date: Date, calendar: Calendar = .current) -> [V2ExecutionSegment] {
         let dayStart = calendar.startOfDay(for: date)
-        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else {
+        guard let dayEnd = calendar.dateInterval(of: .day, for: date)?.end else {
             return []
         }
 
@@ -965,10 +1193,8 @@ public final class V2Engine {
         endReason: V2ExecutionSegment.EndReason,
         taskStatus: V2Task.Status
     ) throws -> V2ExecutionSegment {
-        try commit(modules: ["core.tasks"], commandID: endReason == .paused ? "core.tasks.pauseExecution" : "core.tasks.endExecution") { snapshot in
-            guard let segmentIndex = snapshot.executionSegments.firstIndex(where: { $0.id == segmentID }) else {
-                throw V2EngineError.segmentNotFound(segmentID)
-            }
+        try commitTimer(endReason == .paused ? "core.tasks.pauseExecution" : "core.tasks.endExecution") { snapshot in
+            let segmentIndex = try self.executionIndex(id: segmentID)
             guard snapshot.executionSegments[segmentIndex].endAt == nil else {
                 throw V2EngineError.segmentAlreadyClosed(segmentID)
             }
@@ -1028,9 +1254,8 @@ public final class V2Engine {
         var next = snapshot
         let result = try mutation(&next)
         try moduleRuntime.requireCommand(commandID, modules: modules)
-        V2OutboxPolicy.enqueueChanges(from: snapshot, into: &next, at: Date())
-        try save(next)
-        snapshot = next
+        let changed = V2OutboxPolicy.enqueueChanges(from: snapshot, into: &next, at: Date())
+        try saveAndPublish(next, tasksOrPlansChanged: changed)
         onCommandCommitted?(descriptor)
         return result
     }
@@ -1063,12 +1288,11 @@ public final class V2Engine {
                 try runtime.requireCommand(commandID, modules: ["core.sync"])
                 // Discard stale errors as well as stale data. Reuse the network response.
                 guard revision == version else { return nil }
-                let (next, value, image) = try prepared.get()
+                let (next, value, image, changed) = try prepared.get()
                 guard let descriptor = runtime.commandDescriptor(commandID) else {
                     throw V2ModuleRuntimeError.commandNotRegistered(commandID)
                 }
-                try save(next, prepared: image)
-                snapshot = next
+                try saveAndPublish(next, tasksOrPlansChanged: changed, prepared: image)
                 onCommandCommitted?(descriptor)
                 return .some(value)
             }
@@ -1082,13 +1306,13 @@ public final class V2Engine {
     private static func prepareSync<Value: Sendable>(
         _ initial: V2AppSnapshot, persist: Bool, previous: V2SnapshotImage?, finishIfCancelled: Bool,
         _ mutation: @Sendable (inout V2AppSnapshot) throws -> Value
-    ) async -> Result<(V2AppSnapshot, Value, V2SnapshotImage?), Error> {
+    ) async -> Result<(V2AppSnapshot, Value, V2SnapshotImage?, Bool), Error> {
         Result {
             var next = initial
             let value = try mutation(&next)
             if !finishIfCancelled { try Task.checkCancellation() }
-            V2OutboxPolicy.enqueueChanges(from: initial, into: &next, at: Date())
-            return (next, value, persist ? try V2SnapshotImage(next, reusing: previous) : nil)
+            let changed = V2OutboxPolicy.enqueueChanges(from: initial, into: &next, at: Date())
+            return (next, value, persist ? try V2SnapshotImage(next, reusing: previous) : nil, changed)
         }
     }
 
@@ -1102,8 +1326,7 @@ public final class V2Engine {
         commitLock.lock(); defer { commitLock.unlock() }
         var next = snapshot
         let result = try mutation(&next)
-        try save(next)
-        snapshot = next
+        try saveAndPublish(next, tasksOrPlansChanged: next.tasksOrPlansDiffer(from: snapshot))
         return result
     }
 
@@ -1250,24 +1473,47 @@ public final class V2Engine {
         } / Double(children.count)
     }
 
-    private static func requireSingleExecution(in snapshot: V2AppSnapshot) throws {
-        guard snapshot.executionSegments.filter({ $0.endAt == nil }).count <= 1 else {
-            throw V2EngineError.multipleRunningExecutions
+    private func commitTimer<Result>(
+        _ commandID: String,
+        _ mutation: (inout V2AppSnapshot) throws -> Result
+    ) throws -> Result {
+        commitLock.lock(); defer { commitLock.unlock() }
+        let version = revision
+        let count = snapshot.executionSegments.count
+        var history = dayExecutions
+        let result = try commit(modules: ["core.tasks"], commandID: commandID, mutation)
+        // A commit callback can read or change the engine again. Never replace its view.
+        guard revision == version &+ 1, dayExecutions == nil, let rows = history?.openRows else { return result }
+        let segments = snapshot.executionSegments
+        let appended = segments.count == count + 1 && segments.last?.endAt == nil
+        let closedLast = rows == [count - 1] && segments[count - 1].endAt != nil
+        // A stop on a previously paused session can change an older row or
+        // append a closed marker. Neither is a simple change to the active tail.
+        guard appended ? (rows.isEmpty || closedLast) : (segments.count == count && closedLast) else { return result }
+        history?.recordTimerChange(segments, appended: appended)
+        dayExecutions = history
+        return result
+    }
+
+    private func singleRunningExecution() throws -> (index: Int, segment: V2ExecutionSegment)? {
+        try commitLock.withLock {
+            let segments = snapshot.executionSegments
+            let rows = dayExecutions?.openRows ?? segments.indices.filter { segments[$0].endAt == nil }
+            guard rows.count <= 1 else { throw V2EngineError.multipleRunningExecutions }
+            return rows.first.map { ($0, segments[$0]) }
         }
     }
 
-    private static func pauseOpenExecutions(in snapshot: inout V2AppSnapshot, at date: Date, keeping segmentID: String? = nil) throws {
-        for index in snapshot.executionSegments.indices where snapshot.executionSegments[index].endAt == nil && snapshot.executionSegments[index].id != segmentID {
-            guard date >= snapshot.executionSegments[index].startAt else { throw V2EngineError.invalidSegmentEnd }
-            snapshot.executionSegments[index].endAt = date
-            snapshot.executionSegments[index].endReason = .paused
-            if let taskID = snapshot.executionSegments[index].taskID,
-               let taskIndex = snapshot.tasks.firstIndex(where: { $0.id == taskID }),
-               !snapshot.recurringRules.contains(where: { $0.taskID == taskID }),
-               snapshot.tasks[taskIndex].status != .done && snapshot.tasks[taskIndex].status != .archived {
-                snapshot.tasks[taskIndex].status = .paused
-                snapshot.tasks[taskIndex].updatedAt = date
-            }
+    private static func pauseOpenExecution(in snapshot: inout V2AppSnapshot, at date: Date, index: Int) throws {
+        guard date >= snapshot.executionSegments[index].startAt else { throw V2EngineError.invalidSegmentEnd }
+        snapshot.executionSegments[index].endAt = date
+        snapshot.executionSegments[index].endReason = .paused
+        if let taskID = snapshot.executionSegments[index].taskID,
+           let taskIndex = snapshot.tasks.firstIndex(where: { $0.id == taskID }),
+           !snapshot.recurringRules.contains(where: { $0.taskID == taskID }),
+           snapshot.tasks[taskIndex].status != .done && snapshot.tasks[taskIndex].status != .archived {
+            snapshot.tasks[taskIndex].status = .paused
+            snapshot.tasks[taskIndex].updatedAt = date
         }
     }
 
@@ -1284,7 +1530,10 @@ public final class V2Engine {
                 _ = try Self.executableTaskIndex(taskID: kept.taskID, snapshot: snapshot)
                 guard date >= kept.startAt else { throw V2EngineError.invalidSegmentEnd }
             }
-            try Self.pauseOpenExecutions(in: &snapshot, at: date, keeping: segmentID)
+            for i in snapshot.executionSegments.indices
+                where snapshot.executionSegments[i].endAt == nil && snapshot.executionSegments[i].id != segmentID {
+                try Self.pauseOpenExecution(in: &snapshot, at: date, index: i)
+            }
             if let kept = open.first(where: { $0.id == segmentID }),
                let index = snapshot.tasks.firstIndex(where: { $0.id == kept.taskID }),
                !snapshot.recurringRules.contains(where: { $0.taskID == kept.taskID }),

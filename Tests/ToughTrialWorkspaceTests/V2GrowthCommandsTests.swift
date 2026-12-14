@@ -94,6 +94,38 @@ final class V2GrowthCommandsTests: XCTestCase {
         XCTAssertEqual(engine.snapshot.tasks, before.tasks)
     }
 
+    func testCompletionTouchesOnlyLivePlansForThisTaskAndDayInSourceOrder() throws {
+        var snapshot = try planted().snapshot
+        let task = snapshot.tasks[1], other = snapshot.tasks[2]
+        snapshot.planItems = [
+            .init(id: "z", date: now, taskID: task.id, title: "上午"),
+            .init(id: "old", date: now.addingTimeInterval(-86400), taskID: task.id, title: "之前"),
+            .init(id: "off", date: now, taskID: task.id, title: "取消", status: .canceled),
+            .init(id: "same", date: now, taskID: task.id, title: "已做", status: .completed),
+            .init(id: "other", date: now, taskID: other.id, title: "其他"),
+            .init(id: "a", date: now, taskID: task.id, title: "下午")
+        ]
+        let engine = V2Engine(snapshot: snapshot)
+        let receipt = try engine.setGrowthTaskCompletion(task, completed: true, at: now)
+        XCTAssertEqual(receipt.changes.map(\.entityID), [task.id, "z", "a"])
+        XCTAssertEqual(engine.snapshot.planItems.map(\.status),
+                       [.completed, .planned, .canceled, .completed, .planned, .completed])
+        XCTAssertNil(receipt.executionChanges)
+        try engine.undoScheduleReceipt(id: receipt.id, at: now)
+        XCTAssertEqual(engine.snapshot.tasks, snapshot.tasks)
+        XCTAssertEqual(engine.snapshot.planItems, snapshot.planItems)
+    }
+
+    func testFutureRunningTaskCannotPartiallyCommitCompletionOrChangeReceipts() throws {
+        let engine = try planted()
+        let taskID = engine.snapshot.tasks[1].id
+        _ = try engine.startExecution(taskID: taskID, title: "未到时间", source: .normal, at: now)
+        let before = engine.snapshot
+        XCTAssertThrowsError(try engine.setGrowthTaskCompletion(before.tasks[1], completed: true,
+                                                                at: now.addingTimeInterval(-1)))
+        XCTAssertEqual(engine.snapshot, before)
+    }
+
     func testCompletionStopsTimerUndoLeavesFinalTimeAndChildrenUntouched() throws {
         let engine = try planted(), root = try XCTUnwrap(engine.snapshot.tasks.first)
         let childID = root.growth!.initialTaskIDs![0]

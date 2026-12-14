@@ -22,6 +22,322 @@ final class V2IncrementalSnapshotTests: XCTestCase {
         return try decoder.decode(V2AppSnapshot.self, from: Data(contentsOf: store.fileURL))
     }
 
+    func testUndoCreationCannotDeleteAnotherTaskSharingItsIDAfterReload() throws {
+        let original = V2Engine()
+        let receipt = try original.applyScheduleProposal(.init(summary: "创建 A", operations: [
+            .init(kind: .createTask, title: "任务 A", note: "回执中的正文")
+        ]), requestID: "create-a", at: date)
+        var legacy = original.snapshot
+        let a = try XCTUnwrap(legacy.tasks.first)
+        var b = a
+        b.title = "任务 B"
+        b.note = "回执中没有的正文"
+        legacy.tasks.append(b)
+        try store.save(legacy)
+        let engine = try V2Engine.load(from: store)
+        let before = engine.snapshot
+        let bytes = try Data(contentsOf: store.fileURL)
+        let revision = engine.revision
+        XCTAssertEqual(engine.task(id: a.id), a)
+        XCTAssertThrowsError(try engine.undoScheduleReceipt(id: receipt.id, at: date)) {
+            XCTAssertEqual($0 as? V2EngineError, .scheduleReceiptConflict(a.id))
+        }
+        XCTAssertThrowsError(try engine.planTask(a, on: date))
+        XCTAssertThrowsError(try engine.updateTaskDocument(id: a.id, title: "误改", note: "", expectedTask: a))
+        XCTAssertThrowsError(try engine.updateTask(id: a.id, title: "改错", note: "", parentID: nil, contextID: nil, kind: nil))
+        XCTAssertThrowsError(try engine.createTask(title: "不确定的上级", parentID: a.id))
+        XCTAssertThrowsError(try engine.startExecution(taskID: a.id, title: a.title, source: .normal, at: date))
+        XCTAssertThrowsError(try engine.completeTask(id: a.id, at: date))
+        XCTAssertThrowsError(try engine.restoreTask(id: a.id, at: date))
+        XCTAssertThrowsError(try engine.archiveTask(id: a.id, at: date))
+        XCTAssertEqual(engine.revision, revision)
+        XCTAssertEqual(engine.snapshot, before)
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), bytes)
+        let reopened = try V2Engine.load(from: store)
+        XCTAssertEqual(reopened.snapshot.tasks, [a, b])
+        XCTAssertNil(try XCTUnwrap(reopened.snapshot.scheduleReceipts.first).undoneAt)
+    }
+
+    func testUndoRejectsDuplicateReceiptIDsWithoutConsumingEitherReceipt() throws {
+        let writer = V2Engine()
+        let receipt = try writer.applyScheduleProposal(.init(summary: "创建", operations: [
+            .init(kind: .createTask, title: "保留")
+        ]), requestID: "create", at: date)
+        var legacy = writer.snapshot
+        legacy.scheduleReceipts.append(receipt)
+        try store.save(legacy)
+        let engine = try V2Engine.load(from: store)
+        let loaded = engine.snapshot
+        XCTAssertEqual(loaded.scheduleReceipts, [receipt, receipt])
+        XCTAssertEqual(loaded.tasks, legacy.tasks)
+        let before = try Data(contentsOf: store.fileURL)
+        XCTAssertThrowsError(try engine.undoScheduleReceipt(id: receipt.id, at: date)) {
+            XCTAssertEqual($0 as? V2EngineError, .scheduleReceiptConflict(receipt.id))
+        }
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), before)
+        XCTAssertEqual(engine.snapshot, loaded)
+        XCTAssertEqual(try V2Engine.load(from: store).snapshot, loaded)
+    }
+
+    func testUndoOfLastTaskAndPlanDoesNotOrphanLaterReferences() throws {
+        let writer = V2Engine()
+        let child = try writer.createTask(title: "先前的任务", at: date)
+        let receipt = try writer.applyScheduleProposal(.init(summary: "创建并安排", operations: [
+            .init(kind: .createTask, localID: "new", title: "新增"),
+            .init(kind: .scheduleTask, localID: "new", day: "2026-12-14", startMinute: 500, durationMinutes: 30)
+        ]), requestID: "create-both", at: date)
+        let task = try XCTUnwrap(writer.snapshot.tasks.last)
+        let plan = try XCTUnwrap(writer.snapshot.planItems.last)
+        XCTAssertEqual(plan.taskID, task.id)
+        for field in ["child", "otherPlan", "segmentTask", "segmentPlan", "reintroduced"] {
+            var snapshot = writer.snapshot
+            let expected: String
+            switch field {
+            case "child", "reintroduced":
+                snapshot.tasks[0].parentID = task.id
+                if field == "reintroduced" {
+                    // Old receipts can remove and restore the same ID in one operation.
+                    snapshot.scheduleReceipts[0].changes.append(.init(taskID: task.id, before: task, after: task))
+                }
+                expected = child.id
+            case "otherPlan":
+                snapshot.planItems.insert(.init(id: "other", date: date, taskID: task.id, title: "另一天"), at: 0)
+                expected = "other"
+            default:
+                snapshot.executionSegments = [.init(id: "run", taskID: field == "segmentTask" ? task.id : child.id,
+                    titleSnapshot: "已执行", startAt: date, endAt: date, endReason: .stopped, source: .normal,
+                    createdFromPlanItemID: field == "segmentPlan" ? plan.id : nil)]
+                expected = "run"
+            }
+            try store.save(snapshot)
+            let engine = try V2Engine.load(from: store)
+            let before = engine.snapshot
+            let bytes = try Data(contentsOf: store.fileURL)
+            XCTAssertThrowsError(try engine.undoScheduleReceipt(id: receipt.id, at: date), field) {
+                XCTAssertEqual($0 as? V2EngineError, .scheduleReceiptDanglingReference(expected), field)
+            }
+            XCTAssertEqual(engine.snapshot, before, field)
+            XCTAssertEqual(try Data(contentsOf: store.fileURL), bytes, field)
+        }
+    }
+
+    func testUndoRechecksHistoricalLinksAfterAnUnrelatedCommit() throws {
+        var initial = V2AppSnapshot.empty
+        initial.tasks = ["current", "old"].map { .init(id: $0, title: $0, createdAt: date, updatedAt: date) }
+        initial.planItems = [.init(id: "plan", date: date, taskID: "old", title: "历史计划")]
+        initial.executionSegments = [.init(id: "segment", taskID: "old", titleSnapshot: "历史执行",
+            startAt: date, endAt: date, endReason: .stopped, source: .normal, createdFromPlanItemID: "plan")]
+        let danglingPlan = ["taskID", "planOwner", "restoredTaskID", "restoredPlanOwner"]
+        let danglingSegment = ["planID", "segmentOwner", "segmentPlan", "restoredPlanID"]
+        for field in danglingPlan + danglingSegment {
+            try store.save(initial)
+            let engine = try V2Engine.load(from: store)
+            let first = try engine.setTaskCompletion(taskID: "current", completed: true, at: date)
+            try engine.undoScheduleReceipt(id: first.id, at: date)
+            let next = try engine.setTaskCompletion(taskID: "current", completed: true, at: date)
+            try engine.commitHost { snapshot in
+                switch field {
+                case "taskID": snapshot.tasks[1].id = "replacement"
+                case "planID": snapshot.planItems[0].id = "replacement"
+                case "planOwner": snapshot.planItems[0].taskID = "missing"
+                case "segmentOwner": snapshot.executionSegments[0].taskID = "missing"
+                case "segmentPlan": snapshot.executionSegments[0].createdFromPlanItemID = "missing"
+                case "restoredTaskID":
+                    var restored = initial.tasks[1]
+                    restored.id = "replacement"
+                    snapshot.scheduleReceipts[1].changes.append(.init(taskID: "old", before: restored, after: initial.tasks[1]))
+                case "restoredPlanID", "restoredPlanOwner":
+                    var restored = initial.planItems[0]
+                    if field == "restoredPlanID" { restored.id = "replacement" } else { restored.taskID = "missing" }
+                    snapshot.scheduleReceipts[1].changes.append(.init(planItemID: "plan", before: restored, after: initial.planItems[0]))
+                default: XCTFail("未覆盖的引用变化")
+                }
+            }
+            let before = engine.snapshot
+            let revision = engine.revision
+            let bytes = try Data(contentsOf: store.fileURL)
+            XCTAssertThrowsError(try engine.undoScheduleReceipt(id: next.id, at: date), field) {
+                let id = danglingPlan.contains(field) ? "plan" : "segment"
+                XCTAssertEqual($0 as? V2EngineError, .scheduleReceiptDanglingReference(id), field)
+            }
+            XCTAssertEqual(engine.revision, revision, field)
+            XCTAssertEqual(engine.snapshot, before, field)
+            XCTAssertEqual(try Data(contentsOf: store.fileURL), bytes, field)
+        }
+    }
+
+    func testDailyCompletionDoesNotCloseAClockBelongingToAnotherTask() throws {
+        let writer = V2Engine()
+        let rule = try writer.createRecurringRule(title: "每日", timeZoneIdentifier: "UTC", at: date)
+        let other = try writer.createTask(title: "另一个任务", at: date)
+        let plan = try XCTUnwrap(writer.dailyPlanItem(taskID: rule.taskID, at: date))
+        var legacy = writer.snapshot
+        legacy.executionSegments = [.init(id: "foreign", taskID: other.id, titleSnapshot: other.title,
+            startAt: date, source: .normal, createdFromPlanItemID: plan.id)]
+        let engine = V2Engine(snapshot: legacy)
+        let before = engine.snapshot
+        XCTAssertThrowsError(try engine.setDailyPlanStatus(planItemID: plan.id, status: .completed, at: date)) {
+            XCTAssertEqual($0 as? V2EngineError, .planExecutionMismatch(plan.id))
+        }
+        XCTAssertEqual(engine.snapshot, before)
+    }
+
+    func testDuplicatePlanIDsCannotChangeAnotherDayOrProduceAnEmptyReceipt() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let today = calendar.startOfDay(for: date)
+        let yesterday = today.addingTimeInterval(-86_400)
+        var value = V2AppSnapshot.empty
+        value.tasks = ["a", "b"].map { .init(id: $0, title: $0, createdAt: yesterday, updatedAt: yesterday) }
+        let rule = V2DailyOccurrence(ruleID: "r", localDay: String(ISO8601DateFormatter().string(from: yesterday).prefix(10)),
+                                     templateVersionID: "v", timeZoneIdentifier: "UTC", originalTitle: "a", originalNote: "")
+        value.planItems = [
+            .init(id: rule.planID, date: today, taskID: "b", title: "今天 B"),
+            .init(id: rule.planID, date: yesterday, taskID: "a", title: "昨天 A", dailyOccurrence: rule)
+        ]
+        try store.save(value)
+        let engine = try V2Engine.load(from: store)
+        let original = try Data(contentsOf: store.fileURL)
+        let before = engine.snapshot
+        let revision = engine.revision
+        XCTAssertEqual(engine.todaySnapshot(date: today, now: date, calendar: calendar).items.map(\.taskID), ["b"])
+        for status in [V2PlanItem.Status.completed, .planned, .notCompleted] {
+            XCTAssertThrowsError(try engine.setDailyPlanStatus(planItemID: rule.planID, status: status, at: date))
+        }
+        XCTAssertThrowsError(try engine.completeTodayItem(planItemID: rule.planID, taskID: "b", at: date))
+        XCTAssertThrowsError(try engine.restoreTodayItem(planItemID: rule.planID, taskID: "b", at: date))
+        XCTAssertThrowsError(try engine.completePlanItem(id: rule.planID))
+        XCTAssertThrowsError(try engine.restorePlanItem(id: rule.planID))
+        XCTAssertEqual(engine.revision, revision)
+        XCTAssertEqual(engine.snapshot, before)
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), original)
+        XCTAssertEqual(try V2Engine.load(from: store).snapshot, before)
+    }
+
+    func testRescheduledPlanRetainsExactTitleBytesOnDiskAndRestart() throws {
+        let original = "\u{00e9}"
+        let edited = "e\u{0301}"
+        let engine = try V2Engine.load(from: store)
+        try engine.commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") {
+            $0.planItems = [.init(id: "p", date: Calendar.current.startOfDay(for: date), title: original)]
+        }
+        func reminder(_ model: V2Engine) throws -> String {
+            try XCTUnwrap(model.snapshot.outbox.first { $0.kind == .taskReminders }?.id)
+        }
+        let priorJob = try reminder(engine)
+        let priorRevision = engine.workspaceRevision
+        let receipt = try engine.applyScheduleProposal(.init(summary: "改标题", operations: [
+            .init(kind: .reschedulePlanItem, targetID: "p", title: edited)
+        ]), requestID: "raw-title", at: date)
+        let reopened = try V2Engine.load(from: store)
+        XCTAssertNotEqual(engine.workspaceRevision, priorRevision)
+        let editedJob = try reminder(reopened)
+        XCTAssertNotEqual(editedJob, priorJob)
+        for snapshot in [engine.snapshot, try readWholeFile(), reopened.snapshot] {
+            XCTAssertEqual(Array(try XCTUnwrap(snapshot.planItems.first).title.utf8), Array(edited.utf8))
+        }
+        XCTAssertEqual(receipt.changes.count, 1)
+        let reopenedRevision = reopened.workspaceRevision
+        try reopened.undoScheduleReceipt(id: receipt.id, at: date.addingTimeInterval(1))
+        XCTAssertNotEqual(reopened.workspaceRevision, reopenedRevision)
+        XCTAssertNotEqual(try reminder(reopened), editedJob)
+        XCTAssertEqual(Array(try XCTUnwrap(readWholeFile().planItems.first).title.utf8), Array(original.utf8))
+
+        let restoredRevision = reopened.workspaceRevision
+        let restoredJobs = reopened.snapshot.outbox
+        try reopened.commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") {
+            $0.planItems = $0.planItems.map { $0 }
+        }
+        XCTAssertEqual(reopened.workspaceRevision, restoredRevision)
+        XCTAssertEqual(reopened.snapshot.outbox, restoredJobs)
+    }
+
+    func testPlanPageComparesAllOriginalTextIncludingSameLengthCombiningMarks() throws {
+        let prefix = String(repeating: "中文", count: 32) + "\0"
+        let a = prefix + "a\u{301}\u{327}"
+        let b = prefix + "a\u{327}\u{301}"
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a.utf8.count, b.utf8.count)
+        XCTAssertNotEqual(Array(a.utf8), Array(b.utf8))
+        let daily = V2DailyOccurrence(ruleID: a, localDay: a, templateVersionID: a,
+                                      timeZoneIdentifier: a, originalTitle: a, originalNote: a)
+        let original = V2PlanItem(id: a, date: date, taskID: a, title: a, sourceDraftID: a, note: a, dailyOccurrence: daily)
+        let changes: [(inout V2PlanItem) -> Void] = [
+            { $0.id = b }, { $0.taskID = b }, { $0.title = b }, { $0.sourceDraftID = b }, { $0.note = b },
+            { $0.dailyOccurrence?.ruleID = b }, { $0.dailyOccurrence?.localDay = b },
+            { $0.dailyOccurrence?.templateVersionID = b }, { $0.dailyOccurrence?.timeZoneIdentifier = b },
+            { $0.dailyOccurrence?.originalTitle = b }, { $0.dailyOccurrence?.originalNote = b },
+            { $0.status = .completed }, { $0.date.addTimeInterval(1) },
+            { $0.startAt = $0.date }, { $0.endAt = $0.date }, { $0.dailyOccurrence = nil },
+            { $0.taskID = nil }, { $0.note = nil }, { $0.sourceDraftID = nil }
+        ]
+        var before = V2AppSnapshot.empty
+        before.planItems = [original]
+        let saved = try V2SnapshotImage(before, reusing: nil)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for (index, change) in changes.enumerated() {
+            var after = before
+            change(&after.planItems[0])
+            XCTAssertFalse(V2PlanItem.sameStoredValue(original, after.planItems[0]), "field \(index)")
+            XCTAssertFalse(V2PlanItem.sameStoredValue(after.planItems[0], original), "field \(index)")
+            let image = try V2SnapshotImage(after, reusing: saved)
+            let decoded = try V2SnapshotImage.read(image.data()).snapshot
+            XCTAssertEqual(try encoder.encode(decoded.planItems), try encoder.encode(after.planItems), "field \(index)")
+        }
+    }
+
+    func testSavedPlanIndexesTrackEditedRowsAndDropChangedMembershipAcrossPages() throws {
+        let rule = V2RecurringRule(id: "rule", taskID: "daily", timeZoneIdentifier: "UTC",
+            createdAt: date.addingTimeInterval(-86_400), versions: [.init(id: "v", effectiveDay: "2020-01-01", title: "阅读")])
+        var seed = V2AppSnapshot.empty
+        seed.tasks = ["daily", "first", "second"].map { .init(id: $0, title: $0, createdAt: date, updatedAt: date) }
+        seed.recurringRules = [rule]
+        let oldDay = date.addingTimeInterval(-172_800)
+        seed.planItems = (0..<65).map { .init(id: "p\($0)", date: oldDay, taskID: "first", title: "旧计划") }
+        seed.planItems[32] = try XCTUnwrap(rule.generatedPlanItem(at: date))
+        seed.planItems[64].date = date
+        try store.save(seed)
+        let engine = try V2Engine.load(from: store)
+        var image = try V2SnapshotImage.read(Data(contentsOf: store.fileURL))
+        func compare() throws {
+            let warm = engine.todayPresentation(date: date, now: date, calendar: rule.calendar)
+            let fresh = try V2Engine.load(from: store)
+            let cold = fresh.todayPresentation(date: date, now: date, calendar: rule.calendar)
+            XCTAssertEqual(warm.snapshot, cold.snapshot)
+            XCTAssertEqual(warm.plans, cold.plans)
+            XCTAssertEqual(engine.dailyTaskPresentation(at: date), fresh.snapshot.dailyTaskPresentation(at: date))
+            for task in seed.tasks {
+                XCTAssertEqual(engine.planItems(forTaskID: task.id), fresh.snapshot.planItems.filter { $0.taskID == task.id })
+            }
+        }
+        func change(keepsRows: Bool, line: UInt = #line, _ edit: (inout [V2PlanItem]) -> Void) throws {
+            try engine.commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") { edit(&$0.planItems) }
+            let next = try V2SnapshotImage(engine.snapshot, reusing: image)
+            XCTAssertEqual(next.hasSamePlanSelection(as: image), keepsRows, line: line)
+            image = next
+            try compare()
+        }
+        try compare()
+        // An exported file has no page boundaries until its first engine save.
+        try change(keepsRows: false) { $0[64].note = "首次保存" }
+        try change(keepsRows: true) {
+            $0[32].status = .completed
+            $0[64].title = "新标题"
+            $0[64].startAt = date
+        }
+        try change(keepsRows: true) { $0[32].status = .planned; $0[64].note = "正文" }
+        try change(keepsRows: false) { $0[0].date = date }
+        try change(keepsRows: false) { $0[64].taskID = "second" }
+        try change(keepsRows: false) { $0[32].status = .canceled }
+        try change(keepsRows: false) { $0[32].status = .planned }
+        try change(keepsRows: false) { $0[32].dailyOccurrence?.localDay = "2019-01-01" }
+        try change(keepsRows: false) { $0[0].id = $0[64].id }
+        try change(keepsRows: true) { $0[0].title = "同号不同标题" }
+        try change(keepsRows: false) { $0.swapAt(0, 64) }
+        try change(keepsRows: false) { $0.removeLast() }
+    }
+
     func testOlderWriterCannotOverwriteAReplacedFileOrEmitCommit() throws {
         let first = try V2Engine.load(from: store)
         let task = try first.createTask(title: "同一条", at: date)
@@ -208,6 +524,84 @@ extension V2IncrementalSnapshotTests {
 }
 
 extension V2IncrementalSnapshotTests {
+    func testReopenPreservesValidatedPageBytesOnFirstEditWithoutTrustingAmbiguousBoundaries() throws {
+        var snapshot = try sample()
+        snapshot.scheduleDocumentState = nil
+        snapshot.tasks[0].note = "正文\n\"planItems\":[\n],\n\n标点"
+        let raw = try V2SnapshotImage(snapshot, reusing: nil).data()
+        let text = try XCTUnwrap(String(data: raw, encoding: .utf8))
+        let spaced = text.replacingOccurrences(of: "\"title\":\"任务 90\"", with: "\"title\":  \"任务 90\"")
+        XCTAssertNotEqual(text, spaced)
+        let reopened = try V2SnapshotImage.read(Data(spaced.utf8))
+        XCTAssertEqual(reopened.data(), Data(spaced.utf8))
+        XCTAssertEqual(reopened.snapshot, snapshot)
+        snapshot.tasks[0].title = "仅改第一项"
+        let edited = try V2SnapshotImage(snapshot, reusing: reopened)
+        XCTAssertNotNil(edited.data().range(of: Data("\"title\":  \"任务 90\"".utf8)))
+        try verify(edited, snapshot)
+
+        // A user may reformat or edit the JSON without preserving the writer's page lengths.
+        let reformatted = spaced.replacingOccurrences(of: ",\n", with: ", ")
+        let ordinary = try V2SnapshotImage.read(Data(reformatted.utf8))
+        XCTAssertEqual(ordinary.snapshot, reopened.snapshot)
+        try verify(V2SnapshotImage(snapshot, reusing: ordinary), snapshot)
+        let corrupt = spaced.replacingOccurrences(of: "\"title\":  \"任务 90\"", with: "\"title\":false")
+        XCTAssertThrowsError(try V2SnapshotImage.read(Data(corrupt.utf8)))
+    }
+
+    func testReopenUsesWholeDocumentSemanticsForShortPagesNestedKeysAndDuplicateKeys() throws {
+        var value = try sample()
+        value.scheduleDocumentState = nil
+        let text = String(decoding: try V2SnapshotImage(value, reusing: nil).data(), as: UTF8.self)
+        let first = try XCTUnwrap(text.range(of: "\n\"executionSegments\":["))
+        let last = try XCTUnwrap(text.range(of: "],\n\n", range: first.upperBound..<text.endIndex))
+        let pages = String(text[first.lowerBound..<last.upperBound])
+        let short = try XCTUnwrap(text.range(of: "},{", range: first.upperBound..<last.lowerBound))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let partial = text.replacingCharacters(in: short, with: "},\n{")
+        let nested = "{\"unused\":{" + pages + "\"end\":true}," + text.dropFirst()
+        let duplicate = "{\"tasks\":[]," + text.dropFirst()
+        for input in [partial, nested, duplicate] {
+            let data = Data(input.utf8)
+            let expected = try decoder.decode(V2AppSnapshot.self, from: data)
+            let read = try V2SnapshotImage.read(data)
+            XCTAssertTrue(read.snapshot == expected)
+            XCTAssertEqual(read.data(), data)
+            var next = expected
+            next.executionSegments.removeLast(38)
+            next.planItems.removeAll()
+            next.tasks.append(.init(id: "new", title: "新增", createdAt: date, updatedAt: date))
+            try verify(V2SnapshotImage(next, reusing: read), next)
+        }
+        let invalid = Data(text.replacingCharacters(in: short, with: "},\nnull,\n{").utf8)
+        XCTAssertThrowsError(try decoder.decode(V2AppSnapshot.self, from: invalid))
+        XCTAssertThrowsError(try V2SnapshotImage.read(invalid))
+    }
+
+    func testHistoricalPlansReuseUntouchedPagesAndPreserveTheLastOccurrence() throws {
+        var s = V2AppSnapshot.empty
+        s.planItems = (0..<67).map {
+            V2PlanItem(id: "plan-\($0)", date: date, taskID: nil, title: "计划 \($0)", note: "历史正文 \($0)")
+        }
+        let original = try V2SnapshotImage(s, reusing: nil)
+        let pages = Set(original.blocks.filter { $0.data.range(of: Data("历史正文".utf8)) != nil }.map(ObjectIdentifier.init))
+        XCTAssertEqual(pages.count, 3)
+        s.tasks.append(.init(id: "other", title: "新任务", createdAt: date, updatedAt: date))
+        let edited = try V2SnapshotImage(s, reusing: original)
+        XCTAssertEqual(edited.blocks.filter { pages.contains(ObjectIdentifier($0)) }.count, 3)
+        s.planItems[32].status = .completed
+        let changed = try V2SnapshotImage(s, reusing: edited)
+        XCTAssertEqual(changed.blocks.filter { pages.contains(ObjectIdentifier($0)) }.count, 2)
+        try verify(changed, s)
+        s.planItems.swapAt(31, 32)
+        s.planItems.removeLast(2)
+        let shrunk = try V2SnapshotImage(s, reusing: changed)
+        try verify(shrunk, s)
+        s.planItems.insert(s.planItems[0], at: 0)
+        try verify(V2SnapshotImage(s, reusing: shrunk), s)
+    }
+
     func testPartialLastPagesNeverReintroduceRemovedTasksExecutionsOrReceipts() throws {
         let value = try sample()
         let receipt = V2ScheduleReceipt(id: "r", requestID: "cr", summary: "回执", changes: [], createdAt: date)
@@ -215,15 +609,21 @@ extension V2IncrementalSnapshotTests {
             var s = V2AppSnapshot.empty
             s.tasks = Array(repeating: value.tasks[0], count: from)
             s.executionSegments = Array(repeating: value.executionSegments[0], count: from)
+            s.planItems = Array(repeating: V2PlanItem(id: "p", date: date, taskID: nil, title: "计划"), count: from)
             s.scheduleReceipts = Array(repeating: receipt, count: from)
-            let before = try V2SnapshotImage(s, reusing: nil)
+            let original = try V2SnapshotImage(s, reusing: nil)
+            let reopened = try V2SnapshotImage.read(original.data())
             s.tasks.removeLast(from - to)
             s.executionSegments.removeLast(from - to)
+            s.planItems.removeLast(from - to)
             s.scheduleReceipts.removeLast(from - to)
-            let saved = try V2SnapshotImage.read(V2SnapshotImage(s, reusing: before).data())
-            XCTAssertEqual(saved.snapshot.tasks.count, to, "tasks \(from) → \(to)")
-            XCTAssertEqual(saved.snapshot.executionSegments.count, to, "executions \(from) → \(to)")
-            XCTAssertEqual(saved.snapshot.scheduleReceipts.count, to, "receipts \(from) → \(to)")
+            for before in [original, reopened] {
+                let saved = try V2SnapshotImage.read(V2SnapshotImage(s, reusing: before).data())
+                XCTAssertEqual(saved.snapshot.tasks.count, to, "tasks \(from) → \(to)")
+                XCTAssertEqual(saved.snapshot.executionSegments.count, to, "executions \(from) → \(to)")
+                XCTAssertEqual(saved.snapshot.planItems.count, to, "plans \(from) → \(to)")
+                XCTAssertEqual(saved.snapshot.scheduleReceipts.count, to, "receipts \(from) → \(to)")
+            }
         }
     }
 

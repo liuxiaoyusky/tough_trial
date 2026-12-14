@@ -401,16 +401,19 @@ public extension V2Engine {
 
     @discardableResult
     func setGrowthTaskCompletion(_ original: V2Task, completed: Bool, at date: Date = Date(), calendar: Calendar = .current) throws -> V2ScheduleReceipt {
+        let version = revision
         // Refuse ambiguous history before resolving a daily plan or building today's unique-key indexes.
-        guard Set(snapshot.tasks.lazy.map(\.id)).count == snapshot.tasks.count,
-              Set(snapshot.planItems.lazy.map(\.id)).count == snapshot.planItems.count,
-              Set(snapshot.executionSegments.lazy.map(\.id)).count == snapshot.executionSegments.count else {
+        let positions = schedulePositions
+        guard positions.tasks.count == snapshot.tasks.count,
+              positions.plans.count == snapshot.planItems.count,
+              hasUniqueExecutionIDs() else {
             throw V2EngineError.invalidScheduleOperation("任务、计划或计时记录存在重复标识，未更改完成状态。")
         }
         if let plan = try resolvedDailyPlan(taskID: original.id, at: date) {
             return try setDailyPlanStatus(planItemID: plan.id, status: completed ? .completed : .planned, at: date)
         }
-        guard snapshot.tasks.first(where: { $0.id == original.id }) == original else { throw V2GrowthError.changed }
+        guard let taskIndex = positions.tasks[original.id],
+              snapshot.tasks[taskIndex] == original, original.status != .archived else { throw V2GrowthError.changed }
         guard original.growth?.completedActionID == nil else {
             throw V2EngineError.invalidScheduleOperation("叶子记录一次真实完成；误点请撤销该次操作。")
         }
@@ -419,40 +422,59 @@ public extension V2Engine {
             throw V2EngineError.invalidScheduleOperation("重复枝条一直可以继续做，无需恢复未完成。")
         }
         let prefix = "task-completion:\(original.id):\(completed):"
-        let plans = snapshot.planItems.filter { $0.taskID == original.id && $0.status != .canceled && calendar.isDate($0.date, inSameDayAs: date) }
-        let sessions = todaySnapshot(date: date, now: date, calendar: calendar).sessions
-        if original.status == (completed ? .done : .notStarted),
-           (completed ? original.completedAt != nil : original.completedAt == nil),
-           plans.allSatisfy({ $0.status == (completed ? .completed : .planned) }),
-           !sessions.contains(where: { $0.taskID == original.id }),
+        let plans = planIndices(forTaskID: original.id).filter {
+            snapshot.planItems[$0].status != .canceled && calendar.isDate(snapshot.planItems[$0].date, inSameDayAs: date)
+        }
+        // Only a possible no-op needs to check whether an active session still needs closing.
+        let unchanged = original.status == (completed ? .done : .notStarted)
+            && (completed ? original.completedAt != nil : original.completedAt == nil)
+            && plans.allSatisfy { snapshot.planItems[$0].status == (completed ? .completed : .planned) }
+            && !todaySnapshot(date: date, now: date, calendar: calendar).sessions.contains { $0.taskID == original.id }
+        if unchanged,
            let existing = snapshot.scheduleReceipts.last(where: { $0.requestID.hasPrefix(prefix) && $0.undoneAt == nil && $0.changes.isEmpty }) {
             return existing
         }
-        return try growthChange(repeating ? "完成一次，长出一片叶子" : (completed ? "完成任务" : "恢复未完成"), expected: [original], at: date, requestPrefix: prefix) { next in
-            let desired: V2Task.Status = completed ? .done : .notStarted
-            let todayPlans = next.planItems.filter { $0.taskID == original.id && $0.status != .canceled && calendar.isDate($0.date, inSameDayAs: date) }
-            let hasSession = V2Engine(snapshot: next, reconcileExecutions: false).todaySnapshot(date: date, now: date, calendar: calendar).sessions.contains { $0.taskID == original.id }
-            if original.status == desired && (completed ? original.completedAt != nil : original.completedAt == nil)
-                && todayPlans.allSatisfy({ $0.status == (completed ? .completed : .planned) }) && !hasSession { return }
-            let staged = V2Engine(snapshot: next, reconcileExecutions: false)
-            let plans = next.planItems.filter { $0.taskID == original.id && $0.status != .canceled && calendar.isDate($0.date, inSameDayAs: date) }
+        let summary = repeating ? "完成一次，长出一片叶子" : (completed ? "完成任务" : "恢复未完成")
+        return try commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") { next in
+            guard self.revision == version else { throw V2GrowthError.changed }
+            if unchanged {
+                return try Self.recordGrowthChange(in: &next, summary: summary, requestPrefix: prefix, at: date,
+                                                   changes: [], executions: [])
+            }
+            // Resolve the task and its timers once. An ordinary plan only changes status.
+            // An imported occurrence without a rule still uses the daily-plan command.
+            var input = V2AppSnapshot.empty
+            input.tasks = [original]
+            input.planItems = plans.compactMap { next.planItems[$0].dailyOccurrence == nil ? nil : next.planItems[$0] }
+            let imported = Set(input.planItems.map(\.id))
+            let indices = self.completionRows(taskID: original.id, imported: imported)
+            input.executionSegments = indices.map { next.executionSegments[$0] }
+            let staged = V2Engine(snapshot: input, reconcileExecutions: false)
             if completed {
                 try staged.completeTodayItem(planItemID: nil, taskID: original.id, at: date, finishExecution: true)
-                for plan in plans { try staged.completeTodayItem(planItemID: plan.id, taskID: original.id, at: date) }
+                for plan in input.planItems {
+                    try staged.completeTodayItem(planItemID: plan.id, taskID: original.id, at: date, finishExecution: false)
+                }
             } else {
                 try staged.restoreTodayItem(planItemID: nil, taskID: original.id, at: date)
-                for plan in plans { try staged.restoreTodayItem(planItemID: plan.id, taskID: original.id, at: date) }
             }
-            next.tasks = staged.snapshot.tasks; next.planItems = staged.snapshot.planItems
+            var updated = staged.snapshot.tasks[0]
+            var executions: [V2GrowthExecutionChange] = []
             // Synced closed segments are immutable facts. Only close currently open
             // segments; a paused session gets a zero-duration terminal marker instead.
-            let previous = next.executionSegments.firstValuesByID
-            next.executionSegments = staged.snapshot.executionSegments.map { segment in
-                if let old = previous[segment.id], old.endAt != nil { return old }
-                return segment
-            }
             if completed {
-                let sessions = Dictionary(grouping: next.executionSegments.filter { $0.taskID == original.id }, by: \.logicalSessionID)
+                let result = staged.snapshot.executionSegments
+                for (i, position) in indices.enumerated() where input.executionSegments[i].endAt == nil && result[i].endAt != nil {
+                    executions.append(.init(before: input.executionSegments[i], after: result[i]))
+                    next.executionSegments[position] = result[i]
+                    input.executionSegments[i] = result[i]
+                }
+                if result.count > indices.count {
+                    let markers = result.dropFirst(indices.count)
+                    next.executionSegments.append(contentsOf: markers)
+                    input.executionSegments.append(contentsOf: markers)
+                }
+                let sessions = Dictionary(grouping: input.executionSegments.filter { $0.taskID == original.id }, by: \.logicalSessionID)
                 for (sessionID, segments) in sessions {
                     guard let latest = segments.max(by: V2ExecutionSegment.precedes), latest.endReason == .paused else { continue }
                     guard date >= (latest.endAt ?? latest.startAt) else { throw V2EngineError.invalidSegmentEnd }
@@ -462,20 +484,34 @@ public extension V2Engine {
                 }
             }
             if repeating {
-                let index = next.tasks.firstIndex { $0.id == original.id }!
-                next.tasks[index].status = .notStarted
-                next.tasks[index].completedAt = nil
-                next.tasks[index].updatedAt = date
-                for index in next.planItems.indices where plans.contains(where: { $0.id == next.planItems[index].id }) {
-                    next.planItems[index].status = .planned
-                }
+                updated.status = .notStarted
+                updated.completedAt = nil
+            }
+            // IDs are unique, the revision still matches, and only the following
+            // positions can change. Build the receipt in the original array order.
+            var changes: [V2ScheduleChange] = []
+            if updated != original {
+                next.tasks[taskIndex] = updated
+                changes.append(.init(taskID: original.id, before: original, after: updated))
+            }
+            if repeating {
                 let leaves = next.tasks.filter { $0.growth?.completedActionID == original.id }
-                next.tasks.append(.init(id: UUID().uuidString, contextID: original.contextID, parentID: original.id,
+                let leaf = V2Task(id: UUID().uuidString, contextID: original.contextID, parentID: original.id,
                     title: original.title, note: original.note, kind: .commitment, status: .done,
                     createdAt: date, updatedAt: date, completedAt: date,
                     growth: .init(order: (leaves.map { $0.growth?.order ?? 0 }.max() ?? -1) + 1,
-                        colorKey: original.growth?.colorKey ?? original.id, completedActionID: original.id)))
+                        colorKey: original.growth?.colorKey ?? original.id, completedActionID: original.id))
+                next.tasks.append(leaf)
+                changes.append(.init(taskID: leaf.id, before: nil, after: leaf))
             }
+            let status: V2PlanItem.Status = completed && !repeating ? .completed : .planned
+            for index in plans where next.planItems[index].status != status {
+                let before = next.planItems[index]
+                next.planItems[index].status = status
+                changes.append(.init(planItemID: before.id, before: before, after: next.planItems[index]))
+            }
+            return try Self.recordGrowthChange(in: &next, summary: summary, requestPrefix: prefix, at: date,
+                                               changes: changes, executions: executions)
         }
     }
 
@@ -512,28 +548,37 @@ private extension V2Engine {
             }
             let before = next
             try mutation(&next)
-            for task in next.tasks { try task.growth?.validate() }
             var changes: [V2ScheduleChange] = next.tasks.compactMap { task in
                 let old = oldTasks[task.id]
                 return old == task ? nil : .init(taskID: task.id, before: old, after: task)
             }
-            let oldPlans = before.planItems.firstValuesByID
-            changes += next.planItems.compactMap { plan in
-                let old = oldPlans[plan.id]
-                return old == plan ? nil : .init(planItemID: plan.id, before: old, after: plan)
+            if before.planItems != next.planItems || Set(before.planItems.lazy.map(\.id)).count != before.planItems.count {
+                let oldPlans = before.planItems.firstValuesByID
+                changes += next.planItems.compactMap { plan in
+                    let old = oldPlans[plan.id]
+                    return old == plan ? nil : .init(planItemID: plan.id, before: old, after: plan)
+                }
             }
             let executions = Self.executionChanges(from: before.executionSegments, to: next.executionSegments)
-            let editedExecutionTaskIDs = Set(executions.compactMap { $0.before.taskID })
-            for index in changes.indices where changes[index].beforeTask?.status == .active
-                && editedExecutionTaskIDs.contains(changes[index].entityID) {
-                // Undo returns to a paused task. Time recorded before completion remains final.
-                changes[index].beforeTask?.status = .paused
-            }
-            let id = UUID().uuidString
-            let receipt = V2ScheduleReceipt(id: id, requestID: requestPrefix + id, summary: summary, changes: changes,
-                createdAt: date, executionChanges: executions.isEmpty ? nil : executions)
-            next.scheduleReceipts.append(receipt)
-            return receipt
+            return try Self.recordGrowthChange(in: &next, summary: summary, requestPrefix: requestPrefix, at: date,
+                                               changes: changes, executions: executions)
         }
+    }
+
+    static func recordGrowthChange(in next: inout V2AppSnapshot, summary: String, requestPrefix: String, at date: Date,
+                                   changes: [V2ScheduleChange], executions: [V2GrowthExecutionChange]) throws -> V2ScheduleReceipt {
+        for i in next.tasks.indices { try next.tasks[i].growth?.validate() }
+        var changes = changes
+        let editedExecutionTaskIDs = Set(executions.compactMap { $0.before.taskID })
+        for index in changes.indices where changes[index].beforeTask?.status == .active
+            && editedExecutionTaskIDs.contains(changes[index].entityID) {
+            // Undo returns to a paused task. Time recorded before completion remains final.
+            changes[index].beforeTask?.status = .paused
+        }
+        let id = UUID().uuidString
+        let receipt = V2ScheduleReceipt(id: id, requestID: requestPrefix + id, summary: summary, changes: changes,
+            createdAt: date, executionChanges: executions.isEmpty ? nil : executions)
+        next.scheduleReceipts.append(receipt)
+        return receipt
     }
 }

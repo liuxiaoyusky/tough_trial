@@ -5,6 +5,7 @@ public extension V2Engine {
     @discardableResult
     func planTask(_ original: V2Task, on day: Date, replacing plan: V2PlanItem? = nil,
                   at date: Date = Date(), calendar: Calendar = .current) throws -> V2ScheduleReceipt {
+        try requireUnambiguousTaskID(original.id)
         guard snapshot.tasks.first(where: { $0.id == original.id }) == original else { throw V2GrowthError.changed }
         guard original.status != .done && original.status != .archived else {
             throw V2EngineError.invalidScheduleOperation("请先恢复为未完成，再安排日期。")

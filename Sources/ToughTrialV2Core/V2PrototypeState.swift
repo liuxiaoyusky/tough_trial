@@ -1,3 +1,35 @@
+import Foundation
+
+// Each published value owns its inputs. Copies can share a calculation, but assigning
+// a list replaces the whole projection and never changes an earlier state.
+private final class V2ListProjection<Element: Equatable & Sendable>: @unchecked Sendable, Equatable {
+    private enum Storage {
+        case pending(@Sendable () -> [Element])
+        case ready([Element])
+    }
+    private let lock = NSLock()
+    private var storage: Storage
+
+    init(_ list: [Element]) { storage = .ready(list) }
+    init(build: @escaping @Sendable () -> [Element]) { storage = .pending(build) }
+
+    var value: [Element] {
+        lock.withLock {
+            switch storage {
+            case .ready(let list): return list
+            case .pending(let build):
+                let list = build()
+                storage = .ready(list)
+                return list
+            }
+        }
+    }
+
+    static func == (lhs: V2ListProjection, rhs: V2ListProjection) -> Bool {
+        lhs === rhs || lhs.value == rhs.value
+    }
+}
+
 public struct V2PrototypeState: Equatable, Sendable {
     public static let writingTaskID = "task-writing"
     public static let runningTaskID = "task-running"
@@ -6,9 +38,17 @@ public struct V2PrototypeState: Equatable, Sendable {
     public static let recallDeviationID = "recall-deviation-afternoon"
     public static let recallPastID = "recall-past-reading"
 
-    public var tasks: [V2TaskNode]
+    private var taskTree: V2ListProjection<V2TaskNode>
+    public var tasks: [V2TaskNode] {
+        get { taskTree.value }
+        set { taskTree = .init(newValue) }
+    }
     public var timelineItems: [V2TimelineItem]
-    public var scheduledTasks: [V2ScheduledTask]
+    private var schedule: V2ListProjection<V2ScheduledTask>
+    public var scheduledTasks: [V2ScheduledTask] {
+        get { schedule.value }
+        set { schedule = .init(newValue) }
+    }
     public var selectedTaskID: String?
     public var selectedTimelineItemID: String?
     public var activeSessions: [V2ActiveSession]
@@ -47,9 +87,9 @@ public struct V2PrototypeState: Equatable, Sendable {
         appliedRecallTextsByDate: [String: String] = [:],
         isRecallFullscreen: Bool
     ) {
-        self.tasks = tasks
+        taskTree = .init(tasks)
         self.timelineItems = timelineItems
-        self.scheduledTasks = scheduledTasks
+        schedule = .init(scheduledTasks)
         self.selectedTaskID = selectedTaskID
         self.selectedTimelineItemID = selectedTimelineItemID
         self.activeSessions = activeSessions
@@ -68,14 +108,21 @@ public struct V2PrototypeState: Equatable, Sendable {
         self.isRecallFullscreen = isRecallFullscreen
     }
 
-    public func flattenTasks() -> [V2TaskNode] {
-        func flatten(_ nodes: [V2TaskNode]) -> [V2TaskNode] {
-            nodes.flatMap { node in
-                [node] + flatten(node.children)
-            }
-        }
+    /// Keep untouched lenses off the path for Today and editor changes.
+    public mutating func setTaskProjections(tasks: @escaping @Sendable () -> [V2TaskNode],
+                                            scheduledTasks: @escaping @Sendable () -> [V2ScheduledTask]) {
+        taskTree = .init(build: tasks)
+        schedule = .init(build: scheduledTasks)
+    }
 
-        return flatten(tasks)
+    public func flattenTasks() -> [V2TaskNode] {
+        var pending = Array(tasks.reversed())
+        var result: [V2TaskNode] = []
+        while let node = pending.popLast() {
+            result.append(node)
+            pending.append(contentsOf: node.children.reversed())
+        }
+        return result
     }
 
     public func taskTitle(for id: String) -> String? {

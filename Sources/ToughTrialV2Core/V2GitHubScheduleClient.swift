@@ -55,13 +55,15 @@ public struct V2GitHubScheduleClient<Transport: V2PlanningHTTPTransport>: Sendab
         let (data, response) = try await transport.data(for: makeReadRequest())
         try validateResponse(response, data: data)
         guard let payload = try? JSONDecoder().decode(FilePayload.self, from: data),
-              payload.type == "file", payload.encoding == "base64", Self.isSHA(payload.sha),
+              payload.type == "file", Self.isSHA(payload.sha) else { throw V2GitHubScheduleError.invalidResponse }
+        if let size = payload.size, size > Self.maximumFileBytes { throw V2GitHubScheduleError.tooLarge }
+        guard payload.encoding == "base64",
               let encoded = payload.content,
-              let content = Data(base64Encoded: encoded.filter { !$0.isWhitespace }),
-              content.count <= Self.maximumFileBytes,
-              let text = String(data: content, encoding: .utf8) else {
+              let content = Data(base64Encoded: encoded.filter { !$0.isWhitespace }) else {
             throw V2GitHubScheduleError.invalidResponse
         }
+        guard content.count <= Self.maximumFileBytes else { throw V2GitHubScheduleError.tooLarge }
+        guard let text = String(data: content, encoding: .utf8) else { throw V2GitHubScheduleError.invalidResponse }
         return .init(content: text, sha: payload.sha)
     }
 
@@ -145,6 +147,7 @@ public struct V2GitHubScheduleClient<Transport: V2PlanningHTTPTransport>: Sendab
 
     private struct FilePayload: Decodable {
         let type: String
+        let size: Int?
         let encoding: String
         let sha: String
         let content: String?

@@ -357,6 +357,48 @@ public struct V2PlanItem: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+extension V2PlanItem {
+    /// Swift String equality treats different spellings of the same character as equal.
+    /// Storage and undo must also preserve the original UTF-8.
+    static func sameStoredValue(_ lhs: Self?, _ rhs: Self?) -> Bool {
+        guard let lhs, let rhs else { return lhs == rhs }
+        return sameStoredValue(lhs, rhs)
+    }
+
+    static func sameStoredValue(_ lhs: Self, _ rhs: Self) -> Bool {
+        // Compare each stored field once. A second, canonical string comparison
+        // across every historical occurrence is redundant after byte equality.
+        guard lhs.date == rhs.date, lhs.startAt == rhs.startAt, lhs.endAt == rhs.endAt, lhs.status == rhs.status,
+              same(lhs.id, rhs.id), same(lhs.taskID, rhs.taskID),
+              same(lhs.sourceDraftID, rhs.sourceDraftID), same(lhs.title, rhs.title), same(lhs.note, rhs.note) else {
+            return false
+        }
+        guard let a = lhs.dailyOccurrence, let b = rhs.dailyOccurrence else {
+            return lhs.dailyOccurrence == nil && rhs.dailyOccurrence == nil
+        }
+        return same(a.ruleID, b.ruleID) && same(a.localDay, b.localDay) && same(a.templateVersionID, b.templateVersionID)
+            && same(a.timeZoneIdentifier, b.timeZoneIdentifier) && same(a.originalTitle, b.originalTitle)
+            && same(a.originalNote, b.originalNote)
+    }
+
+    private static func same(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return a == b }
+        return same(a, b)
+    }
+
+    private static func same(_ a: String, _ b: String) -> Bool {
+        // Comparing contiguous buffers avoids walking every byte of years of unchanged plans.
+        var left = a, right = b
+        return left.withUTF8 { x in
+            right.withUTF8 { y in
+                guard x.count == y.count else { return false }
+                guard let p = x.baseAddress, let q = y.baseAddress else { return true }
+                return p == q || memcmp(p, q, x.count) == 0
+            }
+        }
+    }
+}
+
 public struct V2ScheduleProposal: Codable, Equatable, Sendable {
     public var summary: String
     public var operations: [V2ScheduleOperation]
@@ -796,7 +838,6 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(taskContexts, forKey: .taskContexts)
         try container.encode(planDrafts, forKey: .planDrafts)
-        try container.encode(planItems, forKey: .planItems)
         try container.encode(recallEntries, forKey: .recallEntries)
         try container.encode(dreamingSuggestions, forKey: .dreamingSuggestions)
         try container.encode(outbox, forKey: .outbox)
@@ -808,6 +849,7 @@ public struct V2AppSnapshot: Codable, Equatable, Sendable {
         try container.encode(explorationQuestions, forKey: .explorationQuestions)
         try container.encode(explorationLegacyMigrationCompleted, forKey: .explorationLegacyMigrationCompleted)
         guard includeCollections else { return }
+        try container.encode(planItems, forKey: .planItems)
         try container.encode(tasks, forKey: .tasks)
         try container.encode(executionSegments, forKey: .executionSegments)
         try container.encode(scheduleReceipts, forKey: .scheduleReceipts)

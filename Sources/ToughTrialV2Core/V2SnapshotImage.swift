@@ -3,9 +3,10 @@ import Foundation
 /// An immutable, complete JSON file. Retaining blocks across commits lets the writer
 /// clone a common prefix without ever changing the file readers are using.
 struct V2SnapshotImage: Sendable {
+    private static let pageSize = 32
     private enum Key: Hashable {
         case schedule, loadedSchedule, capture, captureSync
-        case executions(Int), receipts(Int), tasks(Int)
+        case executions(Int), plans(Int), receipts(Int), tasks(Int)
     }
 
     final class Block: Sendable {
@@ -27,6 +28,69 @@ struct V2SnapshotImage: Sendable {
     static func read(_ data: Data) throws -> Self {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
+        if let paged = try? readPages(data, decoder: decoder) { return paged }
+        return try readWhole(data, decoder: decoder)
+    }
+
+    // Line breaks are ordinary JSON whitespace. Never assume that an arbitrary
+    // file uses our layout: verify the root keys and decode every bounded page.
+    private static func readPages(_ data: Data, decoder: JSONDecoder) throws -> Self? {
+        let names = ["executionSegments", "planItems", "tasks", "scheduleReceipts"]
+        guard let start = data.range(of: Data("\n\"executionSegments\":[".utf8)),
+              let end = data.range(of: Data("],\n\n".utf8), in: start.upperBound..<data.endIndex) else { return nil }
+        func remainder(_ value: String) -> Data {
+            var bytes = Data(data[..<start.lowerBound])
+            for name in names { bytes.append(contentsOf: "\"\(name)\":\(value),".utf8) }
+            bytes.append(data[end.upperBound...])
+            return bytes
+        }
+        struct Probe: Decodable { let executionSegments, planItems, tasks, scheduleReceipts: Bool }
+        _ = try decoder.decode(Probe.self, from: remainder("true"))
+        let base = try readWhole(remainder("[]"), decoder: decoder)
+        var snapshot = base.snapshot
+        var fields = base.fields
+        var cursor = start.upperBound
+        let separator = Data(",\n".utf8)
+        func take<T: Decodable>(_ key: (Int) -> Key, until boundary: String) throws -> [T]? {
+            guard let stop = data.range(of: Data(boundary.utf8), in: cursor..<end.upperBound) else { return nil }
+            var values: [T] = []
+            while cursor < stop.lowerBound {
+                let split = data.range(of: separator, in: cursor..<stop.lowerBound)
+                let limit = split?.lowerBound ?? stop.lowerBound
+                guard cursor < limit, data[cursor] == 123, data[limit - 1] == 125 else { return nil }
+                let page = data[cursor..<limit]
+                var array = Data([91])
+                array.append(page)
+                array.append(93)
+                let rows = try decoder.decode([T].self, from: array)
+                guard !rows.isEmpty, rows.count <= pageSize, split == nil || rows.count == pageSize else { return nil }
+                fields[key(values.count)] = Block(page)
+                values.append(contentsOf: rows)
+                cursor = split?.upperBound ?? limit
+                if split != nil && cursor == stop.lowerBound { return nil }
+            }
+            cursor = stop.upperBound
+            return values
+        }
+        guard let segments: [V2ExecutionSegment] = try take(Key.executions, until: "],\n\"planItems\":["),
+              let plans: [V2PlanItem] = try take(Key.plans, until: "],\n\"tasks\":["),
+              let tasks: [V2Task] = try take(Key.tasks, until: "],\n\"scheduleReceipts\":["),
+              let receipts: [V2ScheduleReceipt] = try take(Key.receipts, until: "],\n\n"),
+              cursor == end.upperBound else { return nil }
+        snapshot.executionSegments = segments
+        snapshot.planItems = plans
+        snapshot.tasks = tasks
+        snapshot.scheduleReceipts = receipts
+        var result = Self(snapshot: snapshot, original: nil)
+        result.fields = fields
+        // Keep the original bytes, including the schedule prefix, for conflict detection.
+        result.blocks = Array(base.blocks.dropLast())
+        guard result.size <= start.lowerBound - data.startIndex else { return nil }
+        result.blocks.append(Block(data.dropFirst(result.size)))
+        return result
+    }
+
+    private static func readWhole(_ data: Data, decoder: JSONDecoder) throws -> Self {
         if let range = scheduleRange(in: data),
            let state = try? decoder.decode(V2ScheduleDocumentState.self, from: data[range]) {
             var remainder = Data(data[..<range.lowerBound])
@@ -89,16 +153,19 @@ struct V2SnapshotImage: Sendable {
 
         // Join slices of encoded arrays, keeping their order, including any repeated IDs.
         func array<T: Encodable & Equatable>(
-            _ name: String, _ values: [T], _ prior: [T]?, key: (Int) -> Key
+            _ name: String, _ values: [T], _ prior: [T]?, key: (Int) -> Key,
+            matches: (ArraySlice<T>, ArraySlice<T>) -> Bool = { $0.elementsEqual($1) }
         ) throws {
-            literal("\"\(name)\":[")
-            let width = 32
-            let unchanged = prior == values
+            literal("\n\"\(name)\":[")
+            let width = Self.pageSize
+            // A shared, immutable Swift array needs no scan. For distinct storage
+            // compare each page exactly once, even when the last row was edited.
+            let shared = prior?.sharesStorage(with: values) ?? false
             for start in stride(from: 0, to: values.count, by: width) {
                 let range = start..<min(start + width, values.count)
-                if start > 0 { literal(",") }
-                try field(key(start), unchanged: unchanged || (prior.map {
-                    min(start + width, $0.count) == range.upperBound && $0[range].elementsEqual(values[range])
+                if start > 0 { literal(",\n") }
+                try field(key(start), unchanged: shared || (prior.map {
+                    min(start + width, $0.count) == range.upperBound && matches($0[range], values[range])
                 } ?? false)) {
                     let bytes = try encoder.encode(Array(values[range]))
                     return Data(bytes.dropFirst().dropLast())
@@ -148,9 +215,31 @@ struct V2SnapshotImage: Sendable {
             literal(",")
         }
         try array("executionSegments", value.executionSegments, old?.executionSegments, key: Key.executions)
+        try array("planItems", value.planItems, old?.planItems, key: Key.plans) {
+            $0.elementsEqual($1, by: V2PlanItem.sameStoredValue)
+        }
         try array("tasks", value.tasks, old?.tasks, key: Key.tasks)
         try array("scheduleReceipts", value.scheduleReceipts, old?.scheduleReceipts, key: Key.receipts)
+        literal("\n\n")
         blocks.append(Block(Data(try encoder.encode(V2AppSnapshot.RemainingFields(snapshot: value)).dropFirst())))
+    }
+
+    /// Reused pages have already been checked against the old rows. For any
+    /// rewritten page, prove that every index still selects the same plan.
+    func hasSamePlanSelection(as previous: Self) -> Bool {
+        let rows = snapshot.planItems, old = previous.snapshot.planItems
+        guard rows.count == old.count else { return false }
+        for start in stride(from: 0, to: rows.count, by: Self.pageSize) {
+            guard let page = fields[.plans(start)], let prior = previous.fields[.plans(start)] else { return false }
+            if page === prior { continue }
+            for i in start..<min(start + Self.pageSize, rows.count) {
+                let a = rows[i], b = old[i]
+                guard a.id == b.id, a.taskID == b.taskID, a.date == b.date,
+                      a.dailyOccurrence == b.dailyOccurrence, (a.status == .canceled) == (b.status == .canceled)
+                else { return false }
+            }
+        }
+        return true
     }
 
     func commonPrefix(with previous: Self) -> (blocks: Int, bytes: Int) {

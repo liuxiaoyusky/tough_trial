@@ -2,6 +2,19 @@ import XCTest
 import ToughTrialV2Core
 
 final class V2GrowthTreeLayoutTests: XCTestCase {
+    func testDeepTreeEqualityTracksChangesToTheLastLeaf() {
+        func tree(_ completed: Bool) -> V2GrowthTreeLayout.Node {
+            var node = V2GrowthTreeLayout.Node(id: "leaf", title: "末级", completed: completed)
+            for depth in 0..<10_000 {
+                node = .init(id: String(depth), title: "上级", children: [node])
+            }
+            return node
+        }
+        let original = tree(false)
+        XCTAssertTrue(original == tree(false))
+        XCTAssertFalse(original == tree(true))
+    }
+
     func testUpwardCrownKeepsRealMultiLevelBranches() throws {
         let root = V2GrowthTreeLayout.Node(id: "music", title: "玩音乐", children: [
             .init(id: "piano", title: "钢琴", children: [
@@ -52,6 +65,11 @@ final class V2GrowthTreeLayoutTests: XCTestCase {
         }
         XCTAssertNil(foldedEntries["left-1"])
         XCTAssertNotNil(foldedEntries["right-1"])
+        XCTAssertTrue(try XCTUnwrap(open.entry(id: "left")).isExpanded)
+        XCTAssertFalse(try XCTUnwrap(folded.entry(id: "left")).isExpanded)
+        XCTAssertNil(folded.entry(id: "left-1"))
+        XCTAssertEqual(folded.entry(id: "right-1"), foldedEntries["right-1"])
+        XCTAssertFalse(try XCTUnwrap(folded.entry(id: "right-1")).isExpanded)
     }
 
     func testLabelsDoNotOverlapAcrossDenseBranches() {
@@ -76,6 +94,61 @@ final class V2GrowthTreeLayoutTests: XCTestCase {
                     && first.labelY + first.labelHeight + 10 > second.labelY
                 XCTAssertFalse(overlaps, "Labels for \(first.id) and \(second.id) overlap")
             }
+        }
+    }
+
+    func testMixedWidthLabelsChooseSameFirstFreePositionAsFullScan() {
+        typealias Node = V2GrowthTreeLayout.Node
+        let branches = (0..<23).map { branch in
+            Node(id: "b\(branch)", title: "分支\(branch)", children: (0..<9).map { i in
+                Node(id: "b\(branch)-\(i)", title: String(repeating: "枝叶", count: (i + branch) % 9 + 1))
+            })
+        }
+        let root = Node(id: "root", title: "目标", children: branches)
+        let layout = V2GrowthTreeLayout.layout(root: root, expanded: Set(branches.map(\.id) + [root.id]))
+        XCTAssertEqual(layout.entries.count, 231)
+        for (index, entry) in layout.entries.enumerated() {
+            var y = entry.depth == 0 ? entry.y + 130 : entry.node.children.isEmpty
+                ? entry.y - entry.labelHeight - 21 : entry.y + 14
+            while layout.entries.prefix(index).contains(where: { other in
+                entry.labelX < other.labelX + other.labelWidth + 12
+                    && entry.labelX + entry.labelWidth + 12 > other.labelX
+                    && y < other.labelY + other.labelHeight + 10
+                    && y + entry.labelHeight + 10 > other.labelY
+            }) {
+                y -= entry.labelHeight + 16
+            }
+            XCTAssertEqual(entry.labelY, y, accuracy: 0.00001, entry.id)
+        }
+    }
+
+    func testViewportKeepsLabelsAndCrossingBranchesInDrawingOrder() {
+        typealias Node = V2GrowthTreeLayout.Node
+        let branches = (0..<9).map { i in
+            Node(id: "b\(i)", title: "分支", children: (0..<19).map { j in
+                Node(id: "\(i)-\(j)", title: String(repeating: "任务", count: j + 1))
+            })
+        }
+        let root = Node(id: "root", title: "目标", children: branches)
+        for expanded in [Set(branches.map(\.id) + [root.id]), [root.id, "b2", "b5"]] {
+            let tree = V2GrowthTreeLayout.layout(root: root, expanded: expanded)
+            func indices(x: Double, y: Double) -> [Int] {
+                var result = [Int]()
+                tree.forEachCandidate(x: x...x, y: y...y) { i, _ in result.append(i) }
+                return result
+            }
+            XCTAssertTrue(indices(x: -1, y: -1).isEmpty)
+            for (i, entry) in tree.entries.enumerated() {
+                XCTAssertTrue(indices(x: entry.x, y: entry.y).contains(i))
+                XCTAssertTrue(indices(x: entry.labelX, y: entry.labelY).contains(i))
+                XCTAssertTrue(indices(x: entry.labelX + entry.labelWidth, y: entry.labelY + entry.labelHeight).contains(i))
+                if let parentID = entry.parentID, let parent = tree.entry(id: parentID) {
+                    XCTAssertTrue(indices(x: (entry.x + parent.x) / 2, y: (entry.y + parent.y) / 2).contains(i))
+                }
+            }
+            var order = [Int]()
+            tree.forEachCandidate(x: 0...tree.width, y: 0...tree.height) { i, _ in order.append(i) }
+            XCTAssertEqual(order, Array(tree.entries.indices))
         }
     }
 
@@ -113,6 +186,22 @@ final class V2GrowthTreeLayoutTests: XCTestCase {
         let progress = V2GrowthTreeLayout.terminalProgress(root)
         XCTAssertEqual(progress.completed, 2)
         XCTAssertEqual(progress.total, 3)
+    }
+
+    func testProgressHonorsExcludedBranchesAndNonExecutableParentsAtEveryDepth() {
+        typealias Node = V2GrowthTreeLayout.Node
+        let leaf = Node(id: "done", title: "完成", completed: true)
+        let excluded = Node(id: "hidden", title: "排除", countsTowardProgress: false, children: [leaf])
+        XCTAssertEqual(V2GrowthTreeLayout.terminalProgress(excluded).total, 0)
+        var branch = Node(id: "group", title: "分组", executable: false, children: [
+            excluded, leaf, Node(id: "todo", title: "待办")
+        ])
+        for i in 0..<10_000 {
+            branch = Node(id: String(i), title: "分支", executable: false, children: [branch])
+        }
+        let progress = V2GrowthTreeLayout.terminalProgress(branch)
+        XCTAssertEqual(progress.completed, 1)
+        XCTAssertEqual(progress.total, 2)
     }
 
     func testColorKeyDefaultsToStableNodeIdentityAndCanBeExplicit() {

@@ -95,12 +95,20 @@ public extension V2Engine {
 
     @discardableResult
     func setDailyPlanStatus(planItemID: String, status: V2PlanItem.Status,
-                            at date: Date = Date()) throws -> V2ScheduleReceipt {
+                            at date: Date = Date(), expected: V2PlanItem? = nil) throws -> V2ScheduleReceipt {
         guard [.planned, .completed, .notCompleted].contains(status) else {
             throw V2EngineError.invalidScheduleOperation("unsupported daily occurrence status")
         }
-        guard let target = snapshot.planItems.first(where: { $0.id == planItemID && $0.dailyOccurrence != nil && $0.status != .canceled }) else {
+        let target = try planItemForAction(id: planItemID)
+        if let id = target.taskID { try requireUnambiguousTaskID(id) }
+        if let expected, expected.taskID != target.taskID || expected.dailyOccurrence != target.dailyOccurrence || expected.id != target.id {
+            throw V2EngineError.planExecutionMismatch(planItemID)
+        }
+        guard target.dailyOccurrence != nil, target.status != .canceled else {
             throw V2EngineError.planItemNotFound(planItemID)
+        }
+        guard hasUniqueExecutionIDs() else {
+            throw V2EngineError.invalidScheduleOperation("计时记录编号重复，未更改每日计划。")
         }
         guard let task = snapshot.tasks.first(where: { $0.id == target.taskID }) else {
             throw V2EngineError.taskNotFound(target.taskID ?? planItemID)
@@ -123,9 +131,10 @@ public extension V2Engine {
         }
         return try commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") { next in
             let before = next
-            try Self.applyDailyPlanStatus(in: &next, planItemID: planItemID, status: status, at: date)
-            let old = before.planItems.first { $0.id == planItemID }
-            let after = next.planItems.first { $0.id == planItemID }
+            let index = try Self.applyDailyPlanStatus(in: &next, planItemID: planItemID, status: status, at: date)
+            let old = before.planItems[index]
+            guard old == target else { throw V2EngineError.planExecutionMismatch(planItemID) }
+            let after = next.planItems[index]
             let changes: [V2ScheduleChange] = old == after ? [] : [.init(planItemID: planItemID, before: old, after: after)]
             let executions = Self.executionChanges(from: before.executionSegments, to: next.executionSegments)
             let id = UUID().uuidString
@@ -156,12 +165,14 @@ extension V2Engine {
         return snapshot.planItems.first { $0.taskID == taskID && $0.dailyOccurrence?.ruleID == rule.id && $0.dailyOccurrence?.localDay == day }
     }
 
+    @discardableResult
     static func applyDailyPlanStatus(in snapshot: inout V2AppSnapshot, planItemID: String,
-                                    status: V2PlanItem.Status, at date: Date) throws {
+                                    status: V2PlanItem.Status, at date: Date) throws -> Int {
         guard [.planned, .completed, .notCompleted].contains(status) else {
             throw V2EngineError.invalidScheduleOperation("unsupported daily occurrence status")
         }
-        guard let index = snapshot.planItems.firstIndex(where: { $0.id == planItemID && $0.dailyOccurrence != nil && $0.status != .canceled }) else {
+        let index = try uniquePlanIndex(in: snapshot.planItems, id: planItemID)
+        guard snapshot.planItems[index].dailyOccurrence != nil, snapshot.planItems[index].status != .canceled else {
             throw V2EngineError.planItemNotFound(planItemID)
         }
         let item = snapshot.planItems[index]
@@ -170,10 +181,13 @@ extension V2Engine {
         }
         guard task.status != .archived else { throw V2EngineError.taskArchived(task.id) }
         snapshot.planItems[index].status = status
-        guard status != .planned else { return }
+        guard status != .planned else { return index }
         let sessions = Dictionary(grouping: snapshot.executionSegments.filter { $0.createdFromPlanItemID == item.id }, by: \.logicalSessionID)
         for (sessionID, segments) in sessions {
             guard let latest = segments.max(by: V2ExecutionSegment.precedes) else { continue }
+            if latest.endAt == nil || latest.endReason == .paused {
+                guard latest.taskID == item.taskID else { throw V2EngineError.planExecutionMismatch(item.id) }
+            }
             if latest.endAt == nil {
                 guard date >= latest.startAt else { throw V2EngineError.invalidSegmentEnd }
                 let segmentIndex = snapshot.executionSegments.firstIndex { $0.id == latest.id }!
@@ -186,10 +200,12 @@ extension V2Engine {
                     endReason: .stopped, source: latest.source, createdFromPlanItemID: item.id))
             }
         }
+        return index
     }
 
     /// Resolves only current-day task actions; explicit historical session resume keeps its old plan.
     func resolvedDailyPlan(taskID: String, suppliedPlanID: String? = nil, at date: Date) throws -> V2PlanItem? {
+        try requireUnambiguousTaskID(taskID)
         guard snapshot.recurringRules.contains(where: { $0.taskID == taskID }) else { return nil }
         guard let task = snapshot.tasks.first(where: { $0.id == taskID }) else { throw V2EngineError.taskNotFound(taskID) }
         guard task.status != .archived else { throw V2EngineError.taskArchived(taskID) }

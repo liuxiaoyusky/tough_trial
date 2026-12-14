@@ -16,7 +16,7 @@ public extension V2Engine {
                let index = snapshot.scheduleReceipts.lastIndex(where: {
                    $0.requestID.hasPrefix(prefix) && $0.undoneAt == nil
                        && (planItemID == nil || $0.changes.contains { $0.entityID == planItemID })
-               }), let restored = try? Self.restoredSnapshot(for: snapshot.scheduleReceipts[index], in: snapshot) {
+               }), let restored = try? self.restoredSnapshot(for: snapshot.scheduleReceipts[index]) {
                 snapshot = restored
                 snapshot.scheduleReceipts[index].undoneAt = date
                 return snapshot.scheduleReceipts[index]
@@ -92,18 +92,27 @@ public extension V2Engine {
                 )
             }
 
+            let unchangedHistory = before.executionSegments.sharesStorage(with: snapshot.executionSegments)
+                && self.hasUniqueExecutionIDs()
             let receipt = V2ScheduleReceipt(
                 id: UUID().uuidString,
                 requestID: normalizedRequestID,
                 summary: summary,
-                changes: Self.changes(
+                changes: self.changes(
                     from: before,
                     to: snapshot,
                     touched: touched
                 ),
                 createdAt: date,
-                executionChanges: Self.executionChanges(from: before.executionSegments, to: snapshot.executionSegments)
+                executionChanges: unchangedHistory ? [] : Self.executionChanges(from: before.executionSegments, to: snapshot.executionSegments)
             )
+            if self.schedulePositions.tasks.count != before.tasks.count {
+                for change in receipt.changes {
+                    if change.entityKind == .task { try self.requireUnambiguousTaskID(change.entityID) }
+                    if let id = change.afterTask?.parentID { try self.requireUnambiguousTaskID(id) }
+                    if let id = change.afterPlanItem?.taskID { try self.requireUnambiguousTaskID(id) }
+                }
+            }
             snapshot.scheduleReceipts.append(receipt)
             return receipt
         }
@@ -122,19 +131,60 @@ public extension V2Engine {
             guard let receiptIndex = snapshot.scheduleReceipts.firstIndex(where: { $0.id == id }) else {
                 throw V2EngineError.scheduleReceiptNotFound(id)
             }
+            guard !snapshot.scheduleReceipts[(receiptIndex + 1)...].contains(where: { $0.id == id }) else {
+                throw V2EngineError.scheduleReceiptConflict(id)
+            }
             guard snapshot.scheduleReceipts[receiptIndex].undoneAt == nil else {
                 throw V2EngineError.scheduleReceiptAlreadyUndone(id)
             }
 
             let receipt = snapshot.scheduleReceipts[receiptIndex]
-            snapshot = try Self.restoredSnapshot(for: receipt, in: snapshot)
+            snapshot = try self.restoredSnapshot(for: receipt)
             snapshot.scheduleReceipts[receiptIndex].undoneAt = date
             return snapshot.scheduleReceipts[receiptIndex]
         }
     }
 }
 
+struct V2SchedulePositions {
+    let tasks: [String: Int]
+    let plans: [String: Int]
+    let duplicateTasks: Set<String>
+    let duplicatePlans: Set<String>
+
+    init(tasks: [V2Task], plans: [V2PlanItem]) {
+        // Read the concrete ID fields without copying each row through Identifiable.
+        self.tasks = Dictionary(tasks.indices.lazy.map { (tasks[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.plans = Dictionary(plans.indices.lazy.map { (plans[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        duplicateTasks = tasks.duplicateIDs(first: self.tasks)
+        duplicatePlans = plans.duplicateIDs(first: self.plans)
+    }
+}
+
+extension Array {
+    func sharesStorage(with other: Self) -> Bool {
+        count == other.count && withUnsafeBufferPointer { lhs in
+            other.withUnsafeBufferPointer { lhs.baseAddress == $0.baseAddress }
+        }
+    }
+}
+
 extension Array where Element: Identifiable {
+    // Reuse only offsets, never the values stored at them. A reorder or a
+    // replacement with the same row count must invalidate the entire mapping.
+    // Read just the ID at the concrete call site. A generic Element.id access
+    // copies the whole task or plan for each side in development builds.
+    func sameOrderedIDs(as other: Self, idAt: (UnsafeBufferPointer<Element>, Int) -> String) -> Bool {
+        guard count == other.count else { return false }
+        return withUnsafeBufferPointer { lhs in
+            other.withUnsafeBufferPointer { rhs in
+                if lhs.baseAddress == rhs.baseAddress { return true }
+                for i in lhs.indices where idAt(lhs, i) != idAt(rhs, i) { return false }
+                return true
+            }
+        }
+    }
+
     // Match first(where:) even when older data contains duplicate IDs.
     var firstValuesByID: [Element.ID: Element] {
         Dictionary(lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -143,10 +193,20 @@ extension Array where Element: Identifiable {
     var firstIndicesByID: [Element.ID: Int] {
         Dictionary(indices.lazy.map { (self[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
     }
+
+    func duplicateIDs(first: [Element.ID: Int]) -> Set<Element.ID> {
+        guard first.count != count else { return [] }
+        var duplicates = Set<Element.ID>()
+        for i in indices where first[self[i].id] != i { duplicates.insert(self[i].id) }
+        return duplicates
+    }
 }
 
 extension V2Engine {
     static func executionChanges(from before: [V2ExecutionSegment], to after: [V2ExecutionSegment]) -> [V2GrowthExecutionChange] {
+        // Legacy duplicates are compared to the first row even when the arrays are
+        // identical. Recording that ambiguity prevents undo from masking a conflict.
+        if before == after, Set(before.lazy.map(\.id)).count == before.count { return [] }
         let old = before.firstValuesByID
         return after.compactMap { segment in
             guard let previous = old[segment.id], previous != segment else { return nil }
@@ -305,13 +365,10 @@ private extension V2Engine {
             guard isCleanID(localID) else {
                 throw V2EngineError.invalidScheduleOperation("createTask localID is invalid")
             }
-            let existingIDs = Set(
-                snapshot.tasks.map(\.id)
-                    + snapshot.planItems.map(\.id)
-                    + snapshot.taskContexts.map(\.id)
-            )
             guard aliases[localID] == nil,
-                  !existingIDs.contains(localID) else {
+                  !snapshot.tasks.indices.contains(where: { snapshot.tasks[$0].id == localID }),
+                  !snapshot.planItems.indices.contains(where: { snapshot.planItems[$0].id == localID }),
+                  !snapshot.taskContexts.contains(where: { $0.id == localID }) else {
                 throw V2EngineError.duplicateScheduleLocalID(localID)
             }
         }
@@ -472,9 +529,7 @@ private extension V2Engine {
             throw V2EngineError.invalidScheduleOperation("reschedulePlanItem has no supported changes")
         }
         let planItemID = try requiredTargetID(operation)
-        guard let index = snapshot.planItems.firstIndex(where: { $0.id == planItemID }) else {
-            throw V2EngineError.planItemNotFound(planItemID)
-        }
+        let index = try uniquePlanIndex(in: snapshot.planItems, id: planItemID)
         guard snapshot.planItems[index].status == .planned else {
                 throw V2EngineError.invalidScheduleOperation("plan item is not planned: \(planItemID)")
         }
@@ -535,9 +590,7 @@ private extension V2Engine {
             throw V2EngineError.invalidScheduleOperation("cancelPlanItem contains unsupported fields")
         }
         let planItemID = try requiredTargetID(operation)
-        guard let index = snapshot.planItems.firstIndex(where: { $0.id == planItemID }) else {
-            throw V2EngineError.planItemNotFound(planItemID)
-        }
+        let index = try uniquePlanIndex(in: snapshot.planItems, id: planItemID)
         guard snapshot.planItems[index].status == .planned else {
             throw V2EngineError.invalidScheduleOperation("plan item is not planned: \(planItemID)")
         }
@@ -610,104 +663,137 @@ private extension V2Engine {
         }
     }
 
-    static func changes(
+    func changes(
         from before: V2AppSnapshot,
         to after: V2AppSnapshot,
         touched: TouchedEntities
     ) -> [V2ScheduleChange] {
+        // Schedule operations edit in place or append. Original offsets stay valid,
+        // including the first match in an older document with repeated IDs.
+        let positions = schedulePositions
         var result: [V2ScheduleChange] = []
-        if !touched.taskIDs.isEmpty {
-            let old = before.tasks.firstValuesByID, new = after.tasks.firstValuesByID
-            for id in touched.taskIDs where old[id] != new[id] {
-                result.append(.init(taskID: id, before: old[id], after: new[id]))
-            }
+        for id in touched.taskIDs {
+            let index = positions.tasks[id]
+            let old = index.map { before.tasks[$0] }
+            let new = index.map { after.tasks[$0] } ?? after.tasks[before.tasks.endIndex...].first { $0.id == id }
+            if old != new { result.append(.init(taskID: id, before: old, after: new)) }
         }
-        if !touched.planItemIDs.isEmpty {
-            let old = before.planItems.firstValuesByID, new = after.planItems.firstValuesByID
-            for id in touched.planItemIDs where old[id] != new[id] {
-                result.append(.init(planItemID: id, before: old[id], after: new[id]))
+        for id in touched.planItemIDs {
+            // Today's plans can be appended before the receipt's starting snapshot.
+            let index = positions.plans[id] ?? after.planItems[snapshot.planItems.endIndex...].firstIndex { $0.id == id }
+            let old = index.flatMap { before.planItems.indices.contains($0) ? before.planItems[$0] : nil }
+            let new = index.map { after.planItems[$0] }
+            if !V2PlanItem.sameStoredValue(old, new) {
+                result.append(.init(planItemID: id, before: old, after: new))
             }
         }
         return result
     }
 
-    static func restoredSnapshot(
-        for receipt: V2ScheduleReceipt,
-        in snapshot: V2AppSnapshot
-    ) throws -> V2AppSnapshot {
+    func restoredSnapshot(for receipt: V2ScheduleReceipt) throws -> V2AppSnapshot {
+        let positions = schedulePositions
         if let changes = receipt.executionChanges, !changes.isEmpty {
-            let executions = snapshot.executionSegments.firstValuesByID
-            for change in changes where executions[change.before.id] != change.after {
-                throw V2EngineError.scheduleReceiptConflict(change.before.id)
+            let executions = changes.count > 1 ? snapshot.executionSegments.firstIndicesByID : nil
+            for change in changes {
+                let index = executions == nil ? snapshot.executionSegments.firstIndex { $0.id == change.before.id }
+                    : executions?[change.before.id]
+                guard let index, snapshot.executionSegments[index] == change.after else {
+                    throw V2EngineError.scheduleReceiptConflict(change.before.id)
+                }
             }
         }
         let taskChanges = receipt.changes.filter { $0.entityKind == .task }
         let planChanges = receipt.changes.filter { $0.entityKind == .planItem }
-        let tasks = taskChanges.isEmpty ? [:] : snapshot.tasks.firstValuesByID
-        let plans = planChanges.isEmpty ? [:] : snapshot.planItems.firstValuesByID
         for change in receipt.changes {
             switch change.entityKind {
             case .task:
+                let current = positions.tasks[change.entityID].map { snapshot.tasks[$0] }
                 guard change.beforePlanItem == nil, change.afterPlanItem == nil,
-                      tasks[change.entityID] == change.afterTask else {
+                      !positions.duplicateTasks.contains(change.entityID),
+                      current == change.afterTask else {
                     throw V2EngineError.scheduleReceiptConflict(change.entityID)
                 }
             case .planItem:
+                let current = positions.plans[change.entityID].map { snapshot.planItems[$0] }
+                if current != nil, positions.plans.count != snapshot.planItems.count {
+                    _ = try Self.uniquePlanIndex(in: snapshot.planItems, id: change.entityID)
+                }
                 guard change.beforeTask == nil, change.afterTask == nil,
-                      plans[change.entityID] == change.afterPlanItem else {
+                      V2PlanItem.sameStoredValue(current, change.afterPlanItem) else {
                     throw V2EngineError.scheduleReceiptConflict(change.entityID)
                 }
             }
         }
-
-        let removedTaskIDs = Set(taskChanges.compactMap { $0.beforeTask == nil && $0.afterTask != nil ? $0.entityID : nil })
-        let removedPlanItemIDs = Set(planChanges.compactMap { $0.beforePlanItem == nil && $0.afterPlanItem != nil ? $0.entityID : nil })
 
         // Check references after all inverse changes; adding a parent and reparenting
         // its child is one transaction, so the current child reference is intentional.
         var candidate = snapshot
         // Completion undo leaves finalized execution history in place.
-        restore(taskChanges, in: &candidate.tasks, before: \.beforeTask)
-        restore(planChanges, in: &candidate.planItems, before: \.beforePlanItem)
-        for task in candidate.tasks where !removedTaskIDs.contains(task.id) {
-            if let parentID = task.parentID, removedTaskIDs.contains(parentID) {
-                throw V2EngineError.scheduleReceiptDanglingReference(task.id)
+        let tasks = Self.restore(taskChanges, in: &candidate.tasks, before: \.beforeTask, positions: positions.tasks)
+        let plans = Self.restore(planChanges, in: &candidate.planItems, before: \.beforePlanItem, positions: positions.plans)
+        // The full reference check below catches missing IDs. A legacy receipt can
+        // remove and reintroduce an ID, so check those references explicitly.
+        let removedTaskIDs = Set(taskChanges.compactMap {
+            $0.beforeTask == nil && $0.afterTask != nil && tasks[$0.entityID] != nil ? $0.entityID : nil
+        })
+        let removedPlanItemIDs = Set(planChanges.compactMap {
+            $0.beforePlanItem == nil && $0.afterPlanItem != nil && plans[$0.entityID] != nil ? $0.entityID : nil
+        })
+        if !removedTaskIDs.isEmpty {
+            for task in candidate.tasks where !removedTaskIDs.contains(task.id) {
+                if let parentID = task.parentID, removedTaskIDs.contains(parentID) {
+                    throw V2EngineError.scheduleReceiptDanglingReference(task.id)
+                }
+            }
+            for item in candidate.planItems where !removedPlanItemIDs.contains(item.id) {
+                if let taskID = item.taskID, removedTaskIDs.contains(taskID) {
+                    throw V2EngineError.scheduleReceiptDanglingReference(item.id)
+                }
             }
         }
-        for item in candidate.planItems where !removedPlanItemIDs.contains(item.id) {
-            if let taskID = item.taskID, removedTaskIDs.contains(taskID) {
-                throw V2EngineError.scheduleReceiptDanglingReference(item.id)
-            }
-        }
-        for segment in candidate.executionSegments {
-            if let taskID = segment.taskID, removedTaskIDs.contains(taskID) {
-                throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
-            }
-            if let planItemID = segment.createdFromPlanItemID,
-               removedPlanItemIDs.contains(planItemID) {
-                throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
+        if !removedTaskIDs.isEmpty || !removedPlanItemIDs.isEmpty {
+            for segment in candidate.executionSegments {
+                if let taskID = segment.taskID, removedTaskIDs.contains(taskID) {
+                    throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
+                }
+                if let planItemID = segment.createdFromPlanItemID,
+                   removedPlanItemIDs.contains(planItemID) {
+                    throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
+                }
             }
         }
 
-        try validateRestoredSnapshot(candidate, taskChanges: taskChanges)
+        // Only an in-place edit can reuse the current reference check. Legacy
+        // receipts may even replace an ID. Execution rows are never rolled back.
+        let sameLinks = taskChanges.allSatisfy {
+            $0.beforeTask?.id == $0.entityID && $0.afterTask?.id == $0.entityID
+        } && planChanges.allSatisfy {
+            $0.beforePlanItem?.id == $0.entityID && $0.afterPlanItem?.id == $0.entityID
+                && $0.beforePlanItem?.taskID == $0.afterPlanItem?.taskID
+        }
+        try Self.validateRestoredSnapshot(candidate, taskChanges: taskChanges, tasks: tasks, plans: plans,
+                                          linksAlreadyChecked: sameLinks && undoLinksValidated)
+        if sameLinks { undoLinksValidated = true }
         return candidate
     }
 
-    static func validateRestoredSnapshot(_ snapshot: V2AppSnapshot, taskChanges: [V2ScheduleChange]) throws {
-        let tasks = snapshot.tasks.firstValuesByID
+    static func validateRestoredSnapshot(_ snapshot: V2AppSnapshot, taskChanges: [V2ScheduleChange],
+                                         tasks: [String: Int], plans: [String: Int], linksAlreadyChecked: Bool) throws {
         let contexts = Set(snapshot.taskContexts.lazy.filter { $0.archivedAt == nil }.map(\.id))
-        let plans = Set(snapshot.planItems.lazy.map(\.id))
-        for task in snapshot.tasks {
-            if let ids = task.growth?.initialTaskIDs,
-               !ids.allSatisfy({ tasks[$0] != nil }) {
-                throw V2EngineError.scheduleReceiptDanglingReference(task.id)
-            }
-            if let contextID = task.contextID, !contexts.contains(contextID) {
-                throw V2EngineError.scheduleReceiptDanglingReference(task.id)
-            }
-            if let parentID = task.parentID {
-                guard let parent = tasks[parentID], parent.contextID == task.contextID else {
-                    throw V2EngineError.scheduleReceiptDanglingReference(task.id)
+        // Borrow the candidate's rows during the full reference check. Undo must
+        // still reject an unrelated dangling reference, including in legacy data.
+        try snapshot.tasks.withUnsafeBufferPointer { rows in
+            for i in rows.indices {
+                if let ids = rows[i].growth?.initialTaskIDs, !ids.allSatisfy({ tasks[$0] != nil }) {
+                    throw V2EngineError.scheduleReceiptDanglingReference(rows[i].id)
+                }
+                if let contextID = rows[i].contextID, !contexts.contains(contextID) {
+                    throw V2EngineError.scheduleReceiptDanglingReference(rows[i].id)
+                }
+                if let parentID = rows[i].parentID {
+                    guard let parent = tasks[parentID], rows[parent].contextID == rows[i].contextID else {
+                        throw V2EngineError.scheduleReceiptDanglingReference(rows[i].id)
+                    }
                 }
             }
         }
@@ -718,21 +804,26 @@ private extension V2Engine {
             var next = change.beforeTask?.id
             while let id = next, !checked.contains(id) {
                 guard path.insert(id).inserted else { throw V2EngineError.scheduleReceiptConflict(change.entityID) }
-                next = tasks[id]?.parentID
+                next = tasks[id].flatMap { snapshot.tasks[$0].parentID }
             }
             checked.formUnion(path)
         }
-        for item in snapshot.planItems {
-            if let taskID = item.taskID, tasks[taskID] == nil {
-                throw V2EngineError.scheduleReceiptDanglingReference(item.id)
+        guard !linksAlreadyChecked else { return }
+        try snapshot.planItems.withUnsafeBufferPointer { rows in
+            for index in rows.indices {
+                if let taskID = rows[index].taskID, tasks[taskID] == nil {
+                    throw V2EngineError.scheduleReceiptDanglingReference(rows[index].id)
+                }
             }
         }
-        for segment in snapshot.executionSegments {
-            if let taskID = segment.taskID, tasks[taskID] == nil {
-                throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
-            }
-            if let planItemID = segment.createdFromPlanItemID, !plans.contains(planItemID) {
-                throw V2EngineError.scheduleReceiptDanglingReference(segment.id)
+        try snapshot.executionSegments.withUnsafeBufferPointer { rows in
+            for index in rows.indices {
+                if let taskID = rows[index].taskID, tasks[taskID] == nil {
+                    throw V2EngineError.scheduleReceiptDanglingReference(rows[index].id)
+                }
+                if let planItemID = rows[index].createdFromPlanItemID, plans[planItemID] == nil {
+                    throw V2EngineError.scheduleReceiptDanglingReference(rows[index].id)
+                }
             }
         }
     }
@@ -857,10 +948,17 @@ private extension V2Engine {
     }
 
     static func restore<Entity: Identifiable>(
-        _ changes: [V2ScheduleChange], in entities: inout [Entity], before: KeyPath<V2ScheduleChange, Entity?>
-    ) where Entity.ID == String {
-        guard !changes.isEmpty else { return }
-        var indices = entities.firstIndicesByID
+        _ changes: [V2ScheduleChange], in entities: inout [Entity], before: KeyPath<V2ScheduleChange, Entity?>,
+        positions: [String: Int]
+    ) -> [String: Int] where Entity.ID == String {
+        var indices = positions
+        // Undoing a single append leaves all the other offsets intact.
+        if changes.count == 1, let change = changes.first, change[keyPath: before] == nil,
+           !entities.isEmpty, positions[change.entityID] == entities.count - 1 {
+            entities.removeLast()
+            indices.removeValue(forKey: change.entityID)
+            return indices
+        }
         var removed: Set<String> = []
         for change in changes {
             let id = change.entityID
@@ -883,7 +981,11 @@ private extension V2Engine {
             }
             if entity.id != id { indices = entities.firstIndicesByID }
         }
-        if !removed.isEmpty { entities.removeAll { removed.contains($0.id) } }
+        if !removed.isEmpty {
+            entities.removeAll { removed.contains($0.id) }
+            return entities.firstIndicesByID
+        }
+        return indices
     }
 
     static func resolvedTaskID(

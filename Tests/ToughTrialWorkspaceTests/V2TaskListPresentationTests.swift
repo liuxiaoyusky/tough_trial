@@ -2,6 +2,25 @@ import XCTest
 import ToughTrialV2Core
 
 final class V2TaskListPresentationTests: XCTestCase {
+    func testDeepTreeEqualityIncludesLeafTimeAndChildOrder() {
+        func tree(_ minutes: Int) -> V2TaskNode {
+            var node = V2TaskNode(id: "leaf", title: "末级", subtitle: "", goal: "", colorName: "teal",
+                                  status: .done, spentMinutes: minutes)
+            for depth in 0..<10_000 {
+                node = V2TaskNode(id: String(depth), title: "上级", subtitle: "", goal: "", colorName: "teal",
+                                  status: .planned, spentMinutes: 0, children: [node])
+            }
+            return node
+        }
+        let original = tree(1)
+        XCTAssertTrue(original == tree(1))
+        XCTAssertFalse(original == tree(2))
+        var left = original, right = original
+        left.children = [original, original.children[0]]
+        right.children = Array(left.children.reversed())
+        XCTAssertFalse(left == right)
+    }
+
     private func date(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -11,6 +30,45 @@ final class V2TaskListPresentationTests: XCTestCase {
     private func task(_ id: String, _ created: String, updated: String? = nil,
                       status: V2Task.Status = .notStarted) -> V2Task {
         V2Task(id: id, title: id, status: status, createdAt: date(created), updatedAt: date(updated ?? created))
+    }
+
+    func testTimestampLabelsUseTheSuppliedZoneAcrossMidnightAndYearChanges() throws {
+        let now = date("2026-01-02T04:00:00Z")
+        let value = task("clock", "2025-12-31T17:05:03Z", updated: "2026-01-01T18:10:04Z")
+        var utc = calendar
+        utc.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        for _ in 0..<2 {
+            XCTAssertEqual(V2TaskListPresentation.timestampSummary(value, now: now, calendar: calendar),
+                           "添加：昨天 01:05 · 更新：今天 02:10")
+            XCTAssertEqual(V2TaskListPresentation.timestampSummary(value, now: now, calendar: utc),
+                           "添加：2025年12月31日 17:05 · 更新：昨天 18:10")
+            XCTAssertEqual(V2TaskListPresentation.fullTimestamp(value.createdAt, calendar: calendar),
+                           "2026年1月1日 01:05:03")
+            XCTAssertEqual(V2TaskListPresentation.fullTimestamp(value.createdAt, calendar: utc),
+                           "2025年12月31日 17:05:03")
+        }
+    }
+
+    func testListCountsImmediateChildrenBeforeFilteringButOmitsArchivedRows() {
+        let now = date("2026-11-11T10:00:00Z")
+        let rows: [V2Task] = [
+            .init(id: "parent", title: "父", createdAt: now, updatedAt: now),
+            .init(id: "done", parentID: "parent", title: "已完成", status: .done, createdAt: now, updatedAt: now),
+            .init(id: "leaf", parentID: "done", title: "子项", createdAt: now, updatedAt: now),
+            .init(id: "old", parentID: "parent", title: "归档", status: .archived, createdAt: now, updatedAt: now)
+        ]
+        XCTAssertEqual(V2TaskListPresentation.childCounts(in: rows), ["parent": 1, "done": 1])
+        XCTAssertEqual(V2TaskListPresentation.sections(tasks: rows, now: now).flatMap(\.tasks).map(\.id), ["leaf", "parent"])
+    }
+
+    func testMidnightClockChangeStillIncludesFirstHourOfYesterday() throws {
+        var zone = Calendar(identifier: .gregorian)
+        zone.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Sao_Paulo"))
+        let now = date("2018-11-04T12:00:00-02:00")
+        let previous = task("y", "2018-11-03T00:20:00-03:00")
+        let groups = V2TaskListPresentation.sections(tasks: [previous], now: now, calendar: zone)
+        XCTAssertEqual(groups.first?.id, .yesterday)
+        XCTAssertTrue(V2TaskListPresentation.timestampSummary(previous, now: now, calendar: zone).contains("昨天"))
     }
 
     func testNaturalDayBoundariesHaveNoOverlapsOrGaps() {

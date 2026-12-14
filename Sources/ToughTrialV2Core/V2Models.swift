@@ -36,6 +36,19 @@ public struct V2TaskNode: Equatable, Sendable {
         self.spentMinutes = spentMinutes
         self.children = children
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        // A deep import must not require one stack frame per ancestor.
+        var pending = [(lhs, rhs)]
+        while let (a, b) = pending.popLast() {
+            guard a.id == b.id, a.title == b.title, a.subtitle == b.subtitle, a.goal == b.goal,
+                  a.colorName == b.colorName, a.status == b.status, a.spentMinutes == b.spentMinutes,
+                  a.children.count == b.children.count else { return false }
+            if a.children.isEmpty || a.children.sharesStorage(with: b.children) { continue }
+            for i in a.children.indices { pending.append((a.children[i], b.children[i])) }
+        }
+        return true
+    }
 }
 
 /// Presentation groups shared by the native task lists; no task status is changed.
@@ -247,6 +260,7 @@ public struct V2TimelineItem: Equatable, Sendable {
     public var id: String
     public var kind: Kind
     public var planItemID: String?
+    public var dailyOccurrence: V2DailyOccurrence?
     public var timeLabel: String
     public var title: String
     public var detail: String
@@ -257,6 +271,7 @@ public struct V2TimelineItem: Equatable, Sendable {
         id: String,
         kind: Kind = .task,
         planItemID: String? = nil,
+        dailyOccurrence: V2DailyOccurrence? = nil,
         timeLabel: String,
         title: String,
         detail: String,
@@ -266,6 +281,7 @@ public struct V2TimelineItem: Equatable, Sendable {
         self.id = id
         self.kind = kind
         self.planItemID = planItemID
+        self.dailyOccurrence = dailyOccurrence
         self.timeLabel = timeLabel
         self.title = title
         self.detail = detail

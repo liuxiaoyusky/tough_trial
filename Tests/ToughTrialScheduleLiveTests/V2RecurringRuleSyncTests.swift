@@ -87,6 +87,45 @@ final class V2RecurringRuleSyncTests: XCTestCase {
             recurringRules: document.recurringRules))
     }
 
+    func testConcurrentScheduleRoundTripsKeepEachLocalDayAndFractionalTime() async throws {
+        let zones = ["Asia/Kathmandu", "America/St_Johns", "Pacific/Kiritimati", "Europe/Paris"]
+        let documents = zones.map { zone -> V2ScheduleDocument in
+            var doc = fixture(zone: zone)
+            doc.timeZoneIdentifier = zone
+            let start = doc.planItems[0].date.addingTimeInterval(23 * 3600 + 59 * 60 + 0.125)
+            doc.planItems[0].startAt = start
+            doc.planItems[0].endAt = start.addingTimeInterval(120.25)
+            return doc
+        }
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            for offset in zones.indices {
+                group.addTask {
+                    for i in 0..<(documents.count * 2) {
+                        let doc = documents[(i + offset) % documents.count]
+                        let markdown = try V2ScheduleMarkdown.encode(doc)
+                        guard markdown.contains("2026-11-05 23:59–00:01"),
+                              try V2ScheduleMarkdown.decode(markdown) == doc else { return false }
+                    }
+                    return true
+                }
+            }
+            for try await correct in group { XCTAssertTrue(correct) }
+        }
+    }
+
+    func testTimestampPrecisionAndOffsetsSurviveInterleavedFormattingAndBadInput() throws {
+        let utc = "2001-01-01T00:00:00.123456789Z"
+        let offset = "2001-01-01T05:45:00.123456789+05:45"
+        let instant = try XCTUnwrap(V2ScheduleDateCoding.decode(offset))
+        XCTAssertEqual(V2ScheduleDateCoding.encode(instant), utc)
+        XCTAssertNil(V2ScheduleDateCoding.decode("2001-01-01T00:00:00.1234567890Z"))
+        XCTAssertNil(V2ScheduleDateCoding.decode("2001-01-01T00:00:00.Z"))
+        XCTAssertEqual(V2ScheduleDateCoding.decode("2001-01-01T00:00:00Z"), Date(timeIntervalSinceReferenceDate: 0))
+        XCTAssertEqual(V2ScheduleDateCoding.decode(utc), instant)
+        XCTAssertEqual(V2ScheduleDateCoding.encode(Date(timeIntervalSinceReferenceDate: -0.25)),
+                       "2000-12-31T23:59:59.750000000Z")
+    }
+
     func testMarkdownAndJSONRoundTripAllDailyFieldsAndManualBody() throws {
         for status in [V2PlanItem.Status.planned, .completed, .notCompleted, .canceled, .convertedToExecution] {
             var document = fixture(zone: "America/New_York")

@@ -24,6 +24,7 @@ public final class V2TaskWorkspace: ObservableObject {
     public let engine: V2Engine
     private let draftURL: URL
     private var draftUnavailable = false
+    private var displayedRevision: UInt64?
     @Published public private(set) var tasks: [V2Task] = []
     @Published public private(set) var draft: Draft?
     @Published public private(set) var issue: String?
@@ -33,7 +34,15 @@ public final class V2TaskWorkspace: ObservableObject {
     public var selectedID: String? { draft?.original?.id }
     public var hasExternalChange: Bool {
         guard let original = draft?.original else { return false }
-        return engine.snapshot.tasks.first(where: { $0.id == original.id }) != original
+        return engine.task(id: original.id) != original
+    }
+    public func displayedTask(id: String) -> V2Task? {
+        // Until refresh, the editor must still see its published list. The
+        // fallback also handles an archived first row with a duplicate ID.
+        if displayedRevision == engine.workspaceRevision, let task = engine.task(id: id), task.status != .archived {
+            return task
+        }
+        return tasks.first { $0.id == id }
     }
     public var hasChanges: Bool {
         guard let draft else { return false }
@@ -45,9 +54,23 @@ public final class V2TaskWorkspace: ObservableObject {
         return !isComposing && !draftUnavailable && !V2TaskDocumentContent.split(draft.text).title.isEmpty && (draft.isNew || hasChanges)
     }
 
-    public init(directory: URL) throws {
+    private static func snapshotStore(in directory: URL) throws -> V2JSONSnapshotStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        engine = try V2Engine.load(from: V2JSONSnapshotStore(fileURL: directory.appendingPathComponent("v2-snapshot.json")))
+        return V2JSONSnapshotStore(fileURL: directory.appendingPathComponent("v2-snapshot.json"))
+    }
+
+    public convenience init(directory: URL) throws {
+        try self.init(directory: directory, engine: V2Engine.load(from: Self.snapshotStore(in: directory)))
+    }
+
+    public convenience init(opening directory: URL) async throws {
+        let engine = try await V2Engine.open(from: Self.snapshotStore(in: directory))
+        try Task.checkCancellation()
+        try self.init(directory: directory, engine: engine)
+    }
+
+    private init(directory: URL, engine: V2Engine) throws {
+        self.engine = engine
         draftURL = directory.appendingPathComponent("task-editor-draft.json")
         if FileManager.default.fileExists(atPath: draftURL.path) {
             do {
@@ -125,7 +148,7 @@ public final class V2TaskWorkspace: ObservableObject {
     @discardableResult public func select(_ id: String) -> Bool {
         guard id != selectedID else { return true }
         guard saveBeforeLeaving() else { return false }
-        guard let task = tasks.first(where: { $0.id == id && $0.status != .archived }) else { return false }
+        guard let task = displayedTask(id: id) else { return false }
         return setDraft(Draft(original: task, text: V2TaskDocumentContent.join(title: task.title, note: task.note), isNew: false))
     }
 
@@ -160,7 +183,7 @@ public final class V2TaskWorkspace: ObservableObject {
             } else { return false }
             refresh()
             let id = pending.original?.id ?? receipt.changes.first(where: { $0.afterTask != nil })?.entityID
-            guard let current = tasks.first(where: { $0.id == id }) else { return false }
+            guard let id, let current = displayedTask(id: id) else { return false }
             // Update memory before acknowledging the draft: retry cannot create a duplicate task.
             draft = Draft(id: pending.id, original: current, text: V2TaskDocumentContent.join(title: current.title, note: current.note), isNew: false)
             lastReceiptID = receipt.id
@@ -177,19 +200,19 @@ public final class V2TaskWorkspace: ObservableObject {
     /// Explicit cancel/discard; never called implicitly by navigation.
     @discardableResult public func discardDraft() -> Bool {
         refresh()
-        let next = selectedID.flatMap { id in tasks.first(where: { $0.id == id }) }.map {
+        let next = selectedID.flatMap { displayedTask(id: $0) }.map {
             Draft(original: $0, text: V2TaskDocumentContent.join(title: $0.title, note: $0.note), isNew: false)
         }
         return setDraft(next)
     }
 
     public func toggleCompletion(_ id: String) {
-        guard saveBeforeLeaving(), let current = tasks.first(where: { $0.id == id }) else { return }
+        guard saveBeforeLeaving(), let current = displayedTask(id: id) else { return }
         do {
             let receipt = try engine.setTaskCompletion(taskID: id, completed: current.status != .done)
             lastReceiptID = receipt.id
             refresh()
-            if selectedID == id, let latest = tasks.first(where: { $0.id == id }) {
+            if selectedID == id, let latest = displayedTask(id: id) {
                 _ = setDraft(Draft(original: latest, text: V2TaskDocumentContent.join(title: latest.title, note: latest.note), isNew: false))
             }
             savedAt = Date()
@@ -204,7 +227,7 @@ public final class V2TaskWorkspace: ObservableObject {
             lastReceiptID = nil
             let oldID = selectedID
             refresh()
-            let latest = tasks.first { $0.id == oldID }
+            let latest = oldID.flatMap { displayedTask(id: $0) }
             draft = latest.map { Draft(original: $0, text: V2TaskDocumentContent.join(title: $0.title, note: $0.note), isNew: false) }
             do { try persistDraft(draft); issue = nil }
             catch { issue = "任务已撤销，编辑器状态暂未写入；重启后会恢复最新内容。" }
@@ -212,13 +235,21 @@ public final class V2TaskWorkspace: ObservableObject {
         } catch { issue = message(error) }
     }
 
-    public func refresh() { tasks = engine.snapshot.tasks.filter { $0.status != .archived } }
+    public func refresh() {
+        guard displayedRevision != engine.workspaceRevision else { return }
+        displayedRevision = engine.workspaceRevision
+        let source = engine.snapshot.tasks
+        let hasArchived = source.withUnsafeBufferPointer { rows in
+            rows.indices.contains { rows[$0].status == .archived }
+        }
+        tasks = hasArchived ? source.filter { $0.status != .archived } : source
+    }
 
     /// Cross-surface commits may refresh an untouched editor, never a pending edit or IME composition.
     public func refreshExternalChanges() {
         refresh()
         guard let pending = draft, !pending.isNew, !hasChanges, !isComposing,
-              let current = tasks.first(where: { $0.id == pending.original?.id }), current != pending.original else { return }
+              let original = pending.original, let current = displayedTask(id: original.id), current != original else { return }
         _ = setDraft(Draft(id: pending.id, original: current,
             text: V2TaskDocumentContent.join(title: current.title, note: current.note), isNew: false))
     }
