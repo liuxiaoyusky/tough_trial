@@ -16,6 +16,9 @@ final class MacActivityTagsUITests: XCTestCase {
         app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
         app.launch()
+        let tasks = app.buttons["mac.nav.tasks.任务"]
+        XCTAssertTrue(tasks.waitForExistence(timeout: 10), app.debugDescription)
+        tasks.click()
         let available = ["com.apple.keylayout.ABC", "com.apple.keylayout.US"].compactMap { id -> (String, TISInputSource)? in
             guard let sources = TISCreateInputSourceList([kTISPropertyInputSourceID as String: id] as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
                   let source = sources.first else { return nil }
@@ -53,7 +56,12 @@ final class MacActivityTagsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["activityTag.save"].isEnabled)
         app.buttons["activityTag.save"].click()
         let createdTags = try snapshot()["activityTags"] as! [[String: Any]]
-        XCTAssertEqual(createdTags.count, 15)
+        XCTAssertEqual(createdTags.count, 16)
+        XCTAssertEqual(Set(createdTags.compactMap { $0["id"] as? String }).count, createdTags.count)
+        XCTAssertEqual(Set(createdTags.compactMap { $0["name"] as? String }), [
+            "工作-日常", "工作-系统设计", "工作-HITL", "个人-系统设计", "个人-日常", "个人-代码开发", "个人-HITL",
+            "自媒体-素材", "自媒体-学习", "自媒体-剪辑", "自媒体-发布", "自媒体-复盘", "游戏", "基金-学习", "健康", "Focus"
+        ])
         let created = try XCTUnwrap(createdTags.first { $0["name"] as? String == "Focus" })
         let tagID = try XCTUnwrap(created["id"] as? String)
         XCTAssertEqual(created["archived"] as? Bool, false)

@@ -144,7 +144,14 @@ final class V2TaskEditorUITests: XCTestCase {
         tap("task.actions.children")
         XCTAssertFalse(candidate.isEnabled)
         tap("task.actions.cancel")
+        let undo = app.buttons["task.actions.undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        // Accessibility coordinates can round an exact 44 pt edge to 43.999999999999986.
+        XCTAssertGreaterThanOrEqual(undo.frame.width, 44 - 0.001)
+        XCTAssertGreaterThanOrEqual(undo.frame.height, 44 - 0.001)
+        XCTAssertLessThanOrEqual(undo.frame.maxY, app.buttons["tasks.detail.complete"].frame.minY - 10)
         tap("task.actions.undo")
+        XCTAssertTrue(app.staticTexts["task.actions.feedback"].wait(for: \.label, toEqual: "已撤销", timeout: 3))
         tap("task.actions.children"); XCTAssertTrue(candidate.isEnabled)
         tap("task.actions.createRelated")
         let input = app.textViews["task.actions.new.document"]
@@ -419,7 +426,7 @@ final class V2TaskEditorUITests: XCTestCase {
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launch()
         let name = "Views-" + UUID().uuidString.prefix(6)
-        app.tabBars.firstMatch.buttons["今天"].tap()
+        app.buttons["root.tab.today"].tap()
         app.descendants(matching: .any)["today.quickAdd"].tap()
         let document = app.textViews["today.quickAdd.document"]
         XCTAssertTrue(document.waitForExistence(timeout: 3))
@@ -430,7 +437,7 @@ final class V2TaskEditorUITests: XCTestCase {
         XCTAssertTrue(secondDocument.waitForExistence(timeout: 3))
         secondDocument.typeText("另一条全天任务")
         app.buttons["today.quickAdd.submit"].tap()
-        app.tabBars.firstMatch.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
         app.buttons["tasks.lens.time"].tap()
         app.buttons["time-scale-日"].tap()
         let allDay = app.buttons["查看当天全部任务"]
@@ -454,8 +461,10 @@ final class V2TaskEditorUITests: XCTestCase {
         app.buttons["tasks.editor.submit"].tap()
         XCTAssertEqual(app.buttons["tasks.detail.note"].label, "跨视图修改")
         app.buttons["tasks.detail.close"].tap()
-        app.tabBars.firstMatch.buttons["今天"].tap()
-        XCTAssertTrue(app.staticTexts[name].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["root.tab.today"].tap()
+        let completed = app.buttons["today.plan." + name]
+        reveal(completed, in: app)
+        XCTAssertEqual(completed.value as? String, "已完成")
     }
 
     func testLongTaskKeepsEditingAndActionsReachable() {
@@ -521,7 +530,10 @@ final class V2TaskEditorUITests: XCTestCase {
         let tree = app.buttons["tasks.lens.structure"]
         XCTAssertTrue(tree.waitForExistence(timeout: 3))
         tree.tap()
-        XCTAssertTrue(app.staticTexts["还没有任务"].exists)
+        let collect = app.buttons["growth.collectLoose"]
+        XCTAssertTrue(app.buttons["growth.create"].waitForExistence(timeout: 3))
+        XCTAssertTrue(collect.exists)
+        XCTAssertFalse(collect.isEnabled)
         app.buttons["tasks.lens.list"].tap()
         for title in ["独立任务甲", "独立任务乙"] {
             app.buttons["tasks.capture.open"].tap()
@@ -531,21 +543,36 @@ final class V2TaskEditorUITests: XCTestCase {
             app.buttons["tasks.capture.submit"].tap()
         }
         tree.tap()
-        let overview = app.staticTexts["tasks.inverted.overviewRoot"]
+        XCTAssertTrue(collect.waitForExistence(timeout: 3))
+        XCTAssertTrue(collect.isEnabled)
+        XCTAssertTrue(collect.label.contains("2"))
+        collect.tap()
+        let overview = app.buttons["growth.roots"]
         XCTAssertTrue(overview.waitForExistence(timeout: 3))
-        XCTAssertEqual(overview.label, "未分类")
-        XCTAssertFalse(app.buttons["tasks.structure.mode.directory"].exists)
-        let first = app.buttons["选择任务：独立任务甲"]
-        XCTAssertTrue(first.exists)
-        XCTAssertTrue(app.buttons["选择任务：独立任务乙"].exists)
-        XCTAssertGreaterThan(first.frame.minY, overview.frame.maxY)
-        overview.tap()
-        XCTAssertFalse(app.buttons["tasks.inverted.details"].exists)
-        app.buttons["tasks.inverted.zoomOut"].tap()
-        app.buttons["tasks.inverted.zoomIn"].tap()
-        app.buttons["tasks.inverted.reset"].tap()
+        XCTAssertTrue(overview.label.contains("未分类"))
+        func node(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'growth.node.' AND label CONTAINS %@", title)).firstMatch
+        }
+        XCTAssertTrue(node("独立任务乙").waitForExistence(timeout: 3))
+        app.buttons["growth.zoomOut"].tap()
+        app.buttons["growth.zoomIn"].tap()
+        app.buttons["growth.fit"].tap()
+        let first = node("独立任务甲")
+        XCTAssertTrue(first.isHittable)
         first.tap()
-        app.buttons["tasks.inverted.details"].tap()
+        XCTAssertEqual(app.staticTexts["growth.detail.title"].label, "独立任务甲")
+        app.buttons["growth.detail.close"].tap()
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "four-task-views-tree"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["growth.undo"].tap()
+        XCTAssertTrue(collect.waitForExistence(timeout: 3))
+        XCTAssertTrue(collect.label.contains("2"))
+        app.buttons["growth.create"].tap()
+        XCTAssertTrue(app.textViews["growth.form.document"].waitForExistence(timeout: 3))
+        app.buttons["growth.form.cancel"].tap()
+        app.buttons["tasks.lens.list"].tap()
+        XCTAssertTrue(app.buttons["独立任务乙"].waitForExistence(timeout: 3))
+        app.buttons["独立任务甲"].tap()
         XCTAssertFalse(app.buttons["编辑"].exists)
         app.buttons["tasks.detail.emptyBody"].tap()
         let edit = app.textViews["tasks.editor.document"]
@@ -563,13 +590,6 @@ final class V2TaskEditorUITests: XCTestCase {
         app.buttons["tasks.detail.undo"].tap()
         XCTAssertTrue(app.buttons["tasks.detail.emptyBody"].exists)
         app.buttons["tasks.detail.close"].tap()
-        XCTAssertTrue(app.staticTexts["tasks.structure.overviewTitle"].exists)
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "four-task-views-tree"; shot.lifetime = .keepAlways; add(shot)
-        app.buttons["tasks.capture.open"].tap()
-        XCTAssertTrue(app.staticTexts["结构 / 新建根任务"].exists)
-        app.buttons["tasks.capture.cancel"].tap()
-        app.buttons["tasks.lens.list"].tap()
         XCTAssertTrue(app.buttons["独立任务甲"].exists)
         XCTAssertTrue(app.buttons["独立任务乙"].exists)
         app.buttons["独立任务甲"].tap()

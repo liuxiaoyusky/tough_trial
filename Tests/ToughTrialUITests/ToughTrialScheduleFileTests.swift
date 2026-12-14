@@ -56,13 +56,15 @@ final class ToughTrialScheduleFileTests: XCTestCase {
         closeFiles(app)
         expectTask("电脑修改后的任务", in: app)
 
-        app.tabBars.firstMatch.buttons["助手"].tap()
+        app.buttons["root.tab.assistant"].tap()
         let composer = app.textViews["assistant.composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         composer.tap()
         composer.typeText("新增测试任务")
         app.buttons["assistant.send"].tap()
-        XCTAssertTrue(app.staticTexts["日程已更新"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["已保存"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["日程执行测试"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["schedule.undo"].exists)
         openFiles(app)
         app.buttons["schedule.file.write"].tap()
         expectFileStatus("已合并并写回文件。", in: app)
@@ -101,8 +103,8 @@ final class ToughTrialScheduleFileTests: XCTestCase {
 
     @MainActor
     private func openFiles(_ app: XCUIApplication) {
-        if !app.buttons["assistant.more"].isHittable {
-            app.tabBars.firstMatch.buttons["助手"].tap()
+        if !app.buttons["assistant.more"].exists || !app.buttons["assistant.more"].isHittable {
+            app.buttons["root.tab.assistant"].tap()
         }
         XCTAssertTrue(app.buttons["assistant.more"].waitForExistence(timeout: 5))
         app.buttons["assistant.more"].tap()
@@ -125,8 +127,7 @@ final class ToughTrialScheduleFileTests: XCTestCase {
 
     @MainActor
     private func expectTask(_ title: String, in app: XCUIApplication, exists: Bool = true) {
-        if app.buttons["assistant.exit"].isHittable { app.tabBars.firstMatch.buttons["今天"].tap() }
-        app.tabBars.firstMatch.buttons["今天"].tap()
+        app.buttons["root.tab.today"].tap()
         let picker = app.buttons["today.emptyZen.chooseTask"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         picker.tap()
@@ -144,15 +145,62 @@ final class ToughTrialScheduleFileTests: XCTestCase {
     }
 
     @MainActor
+    func testUnavailableFileKeepsLocalTasksAndBindingAfterRelaunch() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
+        app.launchEnvironment["TOUGH_TRIAL_UI_FILE_FIXTURE"] = UUID().uuidString
+        app.launchEnvironment["TOUGH_TRIAL_UI_FILE_MODE"] = "missing"
+        for action in ["schedule.file.read", "schedule.file.write"] {
+            app.launch()
+            openFiles(app)
+            app.buttons[action].tap()
+            let error = app.staticTexts["schedule.file.error"]
+            XCTAssertTrue(error.waitForExistence(timeout: 5))
+            XCTAssertEqual(error.label, "暂时无法读取日程文件。请重试，或重新选择原文件。本地内容已保留。")
+            XCTAssertFalse(app.staticTexts["schedule.file.status"].exists)
+            XCTAssertTrue(app.buttons["schedule.file.read"].isEnabled)
+            closeFiles(app)
+            expectTask("文件原始任务", in: app)
+            expectTask("电脑修改后的任务", in: app, exists: false)
+            app.terminate()
+            app.launchEnvironment["TOUGH_TRIAL_UI_FILE_MODE"] = "resume"
+        }
+    }
+
+    @MainActor
+    func testCancelExportKeepsTheExistingFileConnected() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
+        app.launchEnvironment["TOUGH_TRIAL_UI_FILE_FIXTURE"] = UUID().uuidString
+        app.launchEnvironment["TOUGH_TRIAL_UI_FILE_MODE"] = "seed"
+        app.launch()
+        openFiles(app)
+        app.buttons["schedule.file.export"].tap()
+        let save = app.buttons.matching(NSPredicate(format: "label == '保存' OR label == 'Save'")).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 8), app.debugDescription)
+        let cancel = app.buttons.matching(NSPredicate(format: "label == '取消' OR label == 'Cancel'")).firstMatch
+        if cancel.exists {
+            cancel.tap()
+        } else {
+            // Inside a folder the top-left button navigates up. Dismiss from the sheet header.
+            let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+            top.withOffset(CGVector(dx: 0, dy: save.frame.midY)).press(forDuration: 0.05,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        }
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["schedule.file.error"].exists)
+        app.buttons["schedule.file.read"].tap()
+        expectFileStatus("已读取文件中的更改。", in: app)
+        closeFiles(app)
+        expectTask("电脑修改后的任务", in: app)
+    }
+
+    @MainActor
     func testFileEntryOpensSystemPickerAndCanCancel() {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
         app.launch()
-        app.tabBars.firstMatch.buttons["助手"].tap()
-        XCTAssertTrue(app.buttons["assistant.more"].waitForExistence(timeout: 5))
-        app.buttons["assistant.more"].tap()
-        app.buttons["assistant.schedule.files"].tap()
-        XCTAssertTrue(app.navigationBars["日程文件"].waitForExistence(timeout: 5))
+        openFiles(app)
         XCTAssertTrue(app.buttons["schedule.file.export"].exists)
         app.buttons["schedule.file.import"].tap()
         let cancel = app.buttons.matching(NSPredicate(format: "label == '取消' OR label == 'Cancel'")).firstMatch

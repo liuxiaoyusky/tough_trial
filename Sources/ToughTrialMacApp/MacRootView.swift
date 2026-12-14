@@ -24,9 +24,11 @@ struct MacRootView: View {
                 navigation(.settings)
             }.padding(14).frame(width: 185).background(V2Theme.ColorRole.surfaceMuted)
             ZStack {
-                MacTaskWorkspaceView(workspace: model.workspace, store: store, onPlan: { model.openTaskPlan($0) }, isWorkspaceVisible: model.page == .tasks && isVisible(.tasks))
-                    .opacity(model.page == .tasks && isVisible(.tasks) ? 1 : 0).allowsHitTesting(model.page == .tasks && isVisible(.tasks))
-                    .accessibilityHidden(model.page != .tasks || !isVisible(.tasks))
+                let showTasks = model.page == .tasks && isVisible(.tasks)
+                MacTaskWorkspaceView(workspace: model.workspace, store: store, onPlan: { model.openTaskPlan($0) },
+                    isWorkspaceVisible: showTasks,
+                    retainList: model.page == .today && isVisible(.today) && isVisible(.tasks))
+                    .opacity(showTasks ? 1 : 0).allowsHitTesting(showTasks).accessibilityHidden(!showTasks)
                 if model.page != .settings && !isVisible(model.page) {
                     ContentUnavailableView {
                         Label("功能已停用", systemImage: model.page.symbol)

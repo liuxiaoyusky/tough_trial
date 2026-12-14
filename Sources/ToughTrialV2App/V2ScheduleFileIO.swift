@@ -11,13 +11,22 @@ struct V2ScheduleFileRead: Sendable {
 
 enum V2ScheduleFileIO {
     enum FileError: Error, LocalizedError {
-        case changed, tooLarge, encoding
+        case changed, tooLarge, encoding, unavailable
         var errorDescription: String? {
             switch self {
             case .changed: "文件已有新修改，请重新读取后再写回。"
             case .tooLarge: "日程文件超过 1 MB，暂时无法读取。"
             case .encoding: "请使用 UTF-8 编码的 Markdown 文件。"
+            case .unavailable: "暂时无法读取日程文件。请重试，或重新选择原文件。本地内容已保留。"
             }
+        }
+    }
+
+    static func read(bookmark: Data) throws -> V2ScheduleFileRead {
+        do {
+            return try read(url: resolve(bookmark))
+        } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile, .fileReadNoPermission].contains(error.code) {
+            throw FileError.unavailable
         }
     }
 

@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import UserNotifications
 import ToughTrialV2Core
@@ -5,6 +6,22 @@ import ToughTrialV2Core
 
 @MainActor
 final class V2PlanReminderTests: XCTestCase {
+    func testAutomaticRetryClearsPendingCountWithoutRebuildingLists() async throws {
+        let center = PlanNotificationFixture()
+        let engine = V2Engine()
+        try engine.requestSideEffect(.taskReminders, at: now)
+        let store = V2AppStore(engine: engine, notificationService: V2NotificationService(center: center), calendar: calendar)
+        var counts: [Int] = []
+        var updates = 0
+        let pending = store.outboxCount.sink { counts.append($0) }
+        let state = store.$state.dropFirst().sink { _ in updates += 1 }
+        defer { pending.cancel(); state.cancel() }
+        await store.drainModuleOutbox(at: now)
+        XCTAssertTrue(engine.snapshot.outbox.isEmpty)
+        XCTAssertEqual(counts, [1, 0])
+        XCTAssertEqual(updates, 0)
+    }
+
     func testDirectPlanningAllowsPastTimeWithoutRequestingPermissionAndSupportsUndo() async throws {
         let center = PlanNotificationFixture()
         center.status = .notDetermined

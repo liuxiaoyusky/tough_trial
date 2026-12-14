@@ -25,8 +25,12 @@ extension V2AppStore {
         let now = dailyRulesNow(date)
         let rules = engine.snapshot.recurringRules
         let days = rules.map { Self.dailyRuleDay(at: now, timeZoneIdentifier: $0.timeZoneIdentifier) }
-        let planIDs = Set(engine.snapshot.planItems.filter { $0.dailyOccurrence != nil }.map(\.id))
-        guard force || dailyGenerationRules != rules || dailyGenerationDays != days || dailyGenerationPlanIDs != planIDs else { return }
+        let sameDay = dailyGenerationRules == rules && dailyGenerationDays == days
+        // Timer switches and title edits normally share the same immutable plan array.
+        if !force, sameDay, dailyGenerationPlans == engine.snapshot.planItems { return }
+        dailyGenerationPlans = engine.snapshot.planItems
+        let planIDs = Set(dailyGenerationPlans.lazy.filter { $0.dailyOccurrence != nil }.map(\.id))
+        guard force || !sameDay || dailyGenerationPlanIDs != planIDs else { return }
         dailyGenerationRules = rules
         dailyGenerationDays = days
         dailyGenerationPlanIDs = planIDs
@@ -34,7 +38,10 @@ extension V2AppStore {
         defer { isEnsuringDailyPlans = false }
         do {
             _ = try engine.ensureDailyPlanItems(at: now)
-            dailyGenerationPlanIDs = Set(engine.snapshot.planItems.filter { $0.dailyOccurrence != nil }.map(\.id))
+            if dailyGenerationPlans != engine.snapshot.planItems {
+                dailyGenerationPlans = engine.snapshot.planItems
+                dailyGenerationPlanIDs = Set(dailyGenerationPlans.lazy.filter { $0.dailyOccurrence != nil }.map(\.id))
+            }
             dailyRulesError = nil
         } catch {
             dailyRulesError = "今天的每日任务未能生成：" + error.localizedDescription
@@ -46,21 +53,28 @@ extension V2AppStore {
         refreshProjection(at: date)
     }
 
-    var dailyPresentationTasks: [V2Task] { engine.snapshot.dailyTaskPresentation(at: dailyRulesNow()) }
-
-    var dailyPresentationStartedTaskIDs: Set<String> {
-        let snapshot = engine.snapshot
-        let dailyIDs = Set(snapshot.recurringRules.map(\.taskID))
-        return Set(snapshot.executionSegments.compactMap { segment in
-            guard let taskID = segment.taskID else { return nil }
-            if dailyIDs.contains(taskID) { return nil }
-            return taskID
-        })
+    func dailyPlan(for item: V2TimelineItem) -> V2PlanItem? {
+        guard let id = item.planItemID, let occurrence = item.dailyOccurrence,
+              let plan = engine.dailyPlanItem(id: id), plan.taskID == item.taskID,
+              plan.dailyOccurrence == occurrence else { return nil }
+        return plan
     }
 
-    func dailyPlan(for item: V2TimelineItem) -> V2PlanItem? {
-        guard let id = item.planItemID else { return nil }
-        return engine.snapshot.planItems.first { $0.id == id && $0.dailyOccurrence != nil }
+    // A stale or ambiguous daily row must never fall through to ordinary task completion.
+    func validateTodayPlan(_ item: V2TimelineItem) -> Bool {
+        guard let id = item.planItemID else { return true }
+        do {
+            let plan = try engine.planItemForAction(id: id)
+            guard plan.taskID == item.taskID, plan.dailyOccurrence == item.dailyOccurrence, plan.status != .canceled else {
+                throw V2EngineError.planExecutionMismatch(id)
+            }
+            return true
+        } catch V2EngineError.invalidScheduleOperation(let message) {
+            errorMessage = message
+        } catch {
+            errorMessage = "计划已变化，请重新选择。"
+        }
+        return false
     }
 
     @discardableResult
@@ -90,23 +104,29 @@ extension V2AppStore {
     }
 
     @discardableResult
-    func setDailyPlanStatus(_ planItemID: String, status: V2PlanItem.Status, at date: Date = Date()) -> V2ScheduleReceipt? {
+    func setDailyPlanStatus(_ plan: V2PlanItem, status: V2PlanItem.Status, at date: Date = Date()) -> V2ScheduleReceipt? {
         guard canWrite else { errorMessage = "本地数据当前不可写，请恢复后重试。"; return nil }
         do {
             let now = dailyRulesNow(date)
-            let plan = engine.snapshot.planItems.first { $0.id == planItemID }
-            let ending = state.activeSessions.filter { $0.planItemID == planItemID }
-            let receipt = try engine.setDailyPlanStatus(planItemID: planItemID, status: status, at: now)
+            let ending = state.activeSessions.filter { $0.planItemID == plan.id }
+            let receipt = try engine.setDailyPlanStatus(planItemID: plan.id, status: status, at: now, expected: plan)
             errorMessage = nil
             refreshProjection(at: now)
             highlightedScheduleIDs = Set(receipt.changes.map(\.entityID))
             if status != .planned { endCompletedTaskActivities(ending) }
             if !receipt.changes.isEmpty {
                 let action = status == .completed ? "已完成" : status == .notCompleted ? "今天没做" : "已恢复"
-                showDailyReceipt(receipt, message: action + "：" + (plan?.title ?? "每日任务"))
+                showDailyReceipt(receipt, message: action + "：" + plan.title)
             }
             return receipt
-        } catch { errorMessage = error.localizedDescription; return nil }
+        } catch V2EngineError.invalidScheduleOperation(let message) {
+            errorMessage = message
+        } catch V2EngineError.invalidSegmentEnd {
+            errorMessage = "完成时间早于这次计时，请检查设备时间后重试。"
+        } catch V2EngineError.planExecutionMismatch, V2EngineError.planItemNotFound {
+            errorMessage = "计划已变化，请重新选择。"
+        } catch { errorMessage = error.localizedDescription }
+        return nil
     }
 
     private func showDailyReceipt(_ receipt: V2ScheduleReceipt, message: String) {

@@ -1,6 +1,77 @@
 import SwiftUI
 import ToughTrialV2Core
 
+/// Navigation and selection share a single task index. Only the current crown is retained.
+@MainActor
+final class V2GrowthTreePresentation {
+    private weak var source: V2Engine?
+    private var revision: UInt64?
+    private var requestedRoot: String?
+    private var children: [String?: [V2Task]] = [:]
+    private var seeds: [V2Task] = []
+    private var crown: V2GrowthTreeLayout.Node?
+    private var calendar = Calendar.current
+    private var locale = Locale.current
+    private(set) var tasks: [V2Task] = []
+    private(set) var roots: [V2Task] = []
+    private(set) var root: V2Task?
+    private(set) var seedRoots: [V2Task] = []
+
+    func update(_ engine: V2Engine, rootID: String) {
+        if source !== engine || revision != engine.workspaceRevision {
+            source = engine
+            revision = engine.workspaceRevision
+            tasks = engine.snapshot.tasks.filter { $0.status != .archived }
+            roots = V2GrowthTree.roots(in: tasks)
+            children = Dictionary(grouping: tasks, by: \.parentID)
+            seeds = tasks.filter { $0.growth?.initialTaskIDs != nil }
+            requestedRoot = nil
+        }
+        guard requestedRoot != rootID else { return }
+        requestedRoot = rootID
+        root = roots.first { $0.id == rootID } ?? roots.first
+        crown = nil
+        guard let root, !seeds.isEmpty else { seedRoots = []; return }
+        let ids = V2GrowthTree.descendantIDs(of: root.id, in: tasks).union([root.id])
+        seedRoots = seeds.filter { ids.contains($0.id) }.sorted(by: V2GrowthTree.ordered)
+    }
+
+    func node(_ task: V2Task) -> V2GrowthTreeLayout.Node {
+        if calendar != .current || locale != .current {
+            crown = nil
+            calendar = .current
+            locale = .current
+        }
+        if let crown, task == root { return crown }
+        // Postorder keeps deep imported branches off the call stack. A repeated
+        // ancestor remains a terminal node, as in the original recursive view.
+        var pending: [(V2Task, Int?)] = [(task, nil)]
+        var path = Set<String>()
+        var built: [V2GrowthTreeLayout.Node] = []
+        while let (item, count) = pending.popLast() {
+            if count == nil, let branch = children[item.id], path.insert(item.id).inserted {
+                pending.append((item, branch.count))
+                for child in branch.sorted(by: V2GrowthTree.ordered).reversed() { pending.append((child, nil)) }
+                continue
+            }
+            let nested = Array(built.suffix(count ?? 0))
+            if let count {
+                built.removeLast(count)
+                path.remove(item.id)
+            }
+            let title = item.growth?.completedActionID != nil
+                ? (item.completedAt ?? item.createdAt).formatted(date: .numeric, time: .shortened)
+                : item.title
+            built.append(.init(id: item.id, title: title, completed: item.status == .done, executable: item.kind != .goal,
+                countsTowardProgress: item.growth?.repeatable != true && item.growth?.completedActionID == nil,
+                colorKey: item.growth?.colorKey ?? item.id, children: nested))
+        }
+        let result = built[0]
+        if task == root { crown = result }
+        return result
+    }
+}
+
 /// Shared native workspace: the same crown, task commands and drafts on iPhone and Mac.
 struct V2GrowthTreeWorkspaceView: View {
     @ObservedObject var store: V2AppStore
@@ -23,15 +94,16 @@ struct V2GrowthTreeWorkspaceView: View {
     private let green = Color(red: 0.24, green: 0.45, blue: 0.34)
     private let paper = Color(red: 0.973, green: 0.980, blue: 0.969)
 
-    private var tasks: [V2Task] { store.engine.snapshot.tasks.filter { $0.status != .archived } }
-    private var roots: [V2Task] { V2GrowthTree.roots(in: tasks) }
-    private var root: V2Task? { roots.first { $0.id == savedRoot } ?? roots.first }
-    private var selected: V2Task? { tasks.first { $0.id == selectedID } }
-    private var seedRoots: [V2Task] {
-        guard let root else { return [] }
-        let ids = V2GrowthTree.descendantIDs(of: root.id, in: tasks).union([root.id])
-        return tasks.filter { ids.contains($0.id) && $0.growth?.initialTaskIDs != nil }.sorted(by: V2GrowthTree.ordered)
+    @State private var projection = V2GrowthTreePresentation()
+    private var tree: V2GrowthTreePresentation {
+        projection.update(store.engine, rootID: savedRoot)
+        return projection
     }
+    private var tasks: [V2Task] { tree.tasks }
+    private var roots: [V2Task] { tree.roots }
+    private var root: V2Task? { tree.root }
+    private var selected: V2Task? { tasks.first { $0.id == selectedID } }
+    private var seedRoots: [V2Task] { tree.seedRoots }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -39,8 +111,8 @@ struct V2GrowthTreeWorkspaceView: View {
                 if let root {
                     treeHeader(root)
                     ZStack(alignment: .bottomTrailing) {
-                        V2GrowthTreeCanvas(root: node(root), selectedID: $selectedID, expanded: $expanded,
-                            focusID: focusID, fitRequest: fitRequest,
+                        V2GrowthTreeCanvas(root: tree.node(root), selectedID: $selectedID, expanded: $expanded,
+                            focusID: $focusID, fitRequest: fitRequest,
                             onOpen: open, onFocus: focus)
                         Button { begin(.child, task: focusedTask ?? root) } label: {
                             Image(systemName: "plus").font(.system(size: 23, weight: .medium))
@@ -235,7 +307,7 @@ struct V2GrowthTreeWorkspaceView: View {
                 V2ActivityTagPicker(store: store, taskID: task.id)
                 V2ExecutionHistoryButton(store: store, taskID: task.id)
                 if task.growth?.repeatable != true && !V2GrowthTree.children(of: task.id, in: tasks).isEmpty {
-                    let progress = V2GrowthTreeLayout.terminalProgress(node(task))
+                    let progress = V2GrowthTreeLayout.terminalProgress(tree.node(task))
                     Text(progress.total == 0 ? "还没有可执行的末级任务" : "末级任务 \(progress.completed)/\(progress.total) · 与本节点完成状态分别记录")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -427,16 +499,6 @@ struct V2GrowthTreeWorkspaceView: View {
         }
     }
 
-    private func node(_ task: V2Task, ancestors: Set<String> = []) -> V2GrowthTreeLayout.Node {
-        let children = ancestors.contains(task.id) ? [] : V2GrowthTree.children(of: task.id, in: tasks)
-        let title = task.growth?.completedActionID != nil
-            ? (task.completedAt ?? task.createdAt).formatted(date: .numeric, time: .shortened)
-            : task.title
-        return .init(id: task.id, title: title, completed: task.status == .done, executable: task.kind != .goal,
-            countsTowardProgress: task.growth?.repeatable != true && task.growth?.completedActionID == nil,
-            colorKey: task.growth?.colorKey ?? task.id,
-            children: children.map { node($0, ancestors: ancestors.union([task.id])) })
-    }
     private func open(_ id: String) { selectedID = id; showDetail = true }
     private func focus(_ id: String) { focusID = id == root?.id ? nil : id; expanded.insert(id) }
 

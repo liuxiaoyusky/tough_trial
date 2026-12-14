@@ -8,7 +8,6 @@ struct V2ScheduleFilesView: View {
     @State private var showImporter = false
     @State private var showExporter = false
     @State private var exportFile: V2ScheduleExportFile?
-    @State private var exportLease: V2ModuleLease?
     @State private var exportedDocument: V2ScheduleDocument?
     @State private var isBusy = false
     @State private var message: String?
@@ -86,8 +85,8 @@ struct V2ScheduleFilesView: View {
             Button("恢复此前内容") {
                 guard let version = restoreVersion else { return }
                 restoreVersion = nil
-                perform(operationID: version.id, successKind: .scheduleUndone) { _, _ in
-                    _ = try store.engine.restoreScheduleDocumentVersion(id: version.id)
+                perform(operationID: version.id, successKind: .scheduleUndone) { _, lease in
+                    try await store.engine.restoreScheduleDocumentVersion(id: version.id, validate: lease.validate)
                     store.refreshAfterScheduleFileChange()
                     message = "已恢复此前内容，可写回文件。"
                 }
@@ -98,39 +97,43 @@ struct V2ScheduleFilesView: View {
     }
 
     private func prepareExport() {
-        do {
-            exportLease = try V2PluginStore.shared.runtime.lease(for: ["core.sync"])
-            let document = try store.engine.prepareScheduleDocument(timeZoneIdentifier: store.calendar.timeZone.identifier)
+        perform(successKind: nil) { _, lease in
+            let document = try await store.engine.prepareScheduleDocument(
+                timeZoneIdentifier: store.calendar.timeZone.identifier, validate: lease.validate)
+            let text = try await V2ScheduleMarkdown.encodeInBackground(document)
+            try lease.validate()
             exportedDocument = document
-            exportFile = .init(text: try V2ScheduleMarkdown.encode(document), lease: exportLease)
+            exportFile = .init(text: text, lease: lease)
             showExporter = true
-            failure = nil
-        } catch { failure = error.localizedDescription }
+        }
     }
 
     private func finishExport(_ url: URL) {
-        guard let document = exportedDocument, let exportLease else { return }
+        guard let document = exportedDocument, let exportFile, let exportLease = exportFile.lease else { return }
         perform { _, lease in
             try exportLease.validate()
             let read = try await Task.detached { try V2ScheduleFileIO.read(url: url) }.value
             try lease.validate()
             try exportLease.validate()
             // The user may have edited the exported file before this callback completed.
-            guard read.data == Data(try V2ScheduleMarkdown.encode(document).utf8) else { throw V2ScheduleFileIO.FileError.changed }
-            try store.engine.recordScheduleFileWrite(document, bookmark: read.bookmark, fileName: url.lastPathComponent)
+            guard read.data == Data(exportFile.text.utf8) else { throw V2ScheduleFileIO.FileError.changed }
+            try await store.engine.recordScheduleFileWrite(document, bookmark: read.bookmark, fileName: url.lastPathComponent) {
+                try lease.validate()
+                try exportLease.validate()
+            }
             store.refreshAfterScheduleFileChange()
             message = "文件已导出并绑定。"
         }
     }
 
     private func importFile(_ url: URL) {
-        let expected = store.engine.snapshot
+        let expected = store.engine.revision
         perform { operationID, lease in
             let read = try await Task.detached { try V2ScheduleFileIO.read(url: url) }.value
             try lease.validate()
-            let document = try V2ScheduleMarkdown.decode(String(decoding: read.data, as: UTF8.self))
-            _ = try store.engine.importScheduleDocument(document, expectedSnapshot: expected, requestID: operationID,
-                bookmark: read.bookmark, fileName: url.lastPathComponent, replacingBinding: true)
+            let document = try await V2ScheduleMarkdown.decodeInBackground(String(decoding: read.data, as: UTF8.self))
+            try await store.engine.importScheduleDocument(document, expectedRevision: expected, requestID: operationID,
+                bookmark: read.bookmark, fileName: url.lastPathComponent, replacingBinding: true, validate: lease.validate)
             store.refreshAfterScheduleFileChange()
             message = "已读取并绑定文件。"
         }
@@ -138,21 +141,23 @@ struct V2ScheduleFilesView: View {
 
     private func synchronize(writeBack: Bool) {
         guard let bookmark = fileState?.bookmark else { return }
-        let expected = store.engine.snapshot
+        let expected = store.engine.revision
         perform { operationID, lease in
-            let read = try await Task.detached {
-                try V2ScheduleFileIO.read(url: V2ScheduleFileIO.resolve(bookmark))
-            }.value
+            let read = try await Task.detached { try V2ScheduleFileIO.read(bookmark: bookmark) }.value
             try lease.validate()
-            let incoming = try V2ScheduleMarkdown.decode(String(decoding: read.data, as: UTF8.self))
-            let merged = try store.engine.importScheduleDocument(incoming, expectedSnapshot: expected,
-                requestID: operationID, bookmark: read.bookmark)
+            let incoming = try await V2ScheduleMarkdown.decodeInBackground(String(decoding: read.data, as: UTF8.self))
+            let merged = try await store.engine.importScheduleDocument(incoming, expectedRevision: expected,
+                requestID: operationID, bookmark: read.bookmark, validate: lease.validate)
             store.refreshAfterScheduleFileChange()
             if writeBack {
-                let data = Data(try V2ScheduleMarkdown.encode(merged).utf8)
+                let data = Data(try await V2ScheduleMarkdown.encodeInBackground(merged).utf8)
+                guard fileState?.bookmark == read.bookmark, fileState?.document.id == merged.id else {
+                    throw V2ScheduleDocumentError.stale
+                }
                 try await Task.detached { try V2ScheduleFileIO.write(data, replacing: read, preflight: { try lease.validate() }) }.value
                 try lease.validate()
-                try store.engine.recordScheduleFileWrite(merged)
+                guard fileState?.bookmark == read.bookmark else { throw V2ScheduleDocumentError.stale }
+                try await store.engine.recordScheduleFileWrite(merged, validate: lease.validate)
                 store.refreshAfterScheduleFileChange()
             }
             message = writeBack ? "已合并并写回文件。" : "已读取文件中的更改。"
@@ -161,7 +166,7 @@ struct V2ScheduleFilesView: View {
 
     private func perform(
         operationID: String = UUID().uuidString,
-        successKind: V2UsageEvent.Kind = .syncFinished,
+        successKind: V2UsageEvent.Kind? = .syncFinished,
         _ operation: @escaping @MainActor (String, V2ModuleLease) async throws -> Void
     ) {
         guard !isBusy else { return }
@@ -178,6 +183,7 @@ struct V2ScheduleFilesView: View {
                 try lease.validate()
                 try await operation(operationID, lease)
                 try lease.validate()
+                guard let successKind else { return }
                 V2UsageTrace.shared.record(.init(kind: successKind, source: .manual,
                     operationID: operationID, duration: Date().timeIntervalSince(startedAt)))
             } catch {

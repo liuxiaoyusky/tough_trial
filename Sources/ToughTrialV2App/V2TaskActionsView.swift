@@ -1,6 +1,69 @@
 import SwiftUI
 import ToughTrialV2Core
 
+/// Shared by the visible quick actions. Commands still resolve the current document on tap.
+@MainActor
+final class V2TaskRowIndex {
+    let revision: UInt64
+    let day: DateInterval
+    var planned = Set<String>()
+    private let tasks: [V2Task]
+    private(set) lazy var inTree: Set<String> = {
+        var ids = Set<String>()
+        ids.reserveCapacity(tasks.count)
+        tasks.withUnsafeBufferPointer { rows in
+            for i in rows.indices {
+                if rows[i].parentID != nil || rows[i].growth != nil { ids.insert(rows[i].id) }
+                if rows[i].status != .archived, let parent = rows[i].parentID { ids.insert(parent) }
+            }
+        }
+        return ids
+    }()
+    var done = Set<String>()
+    var reminders: [V2PlanItem] = []
+
+    init(snapshot: V2AppSnapshot, revision: UInt64, day: DateInterval, runningPlans: Set<String>) {
+        self.revision = revision
+        self.day = day
+        tasks = snapshot.tasks
+        var archived = Set<String>()
+        done.reserveCapacity(tasks.count)
+        snapshot.tasks.withUnsafeBufferPointer { rows in
+            for i in rows.indices {
+                if rows[i].status == .done { done.insert(rows[i].id) }
+                if rows[i].status == .archived { archived.insert(rows[i].id) }
+            }
+        }
+        snapshot.planItems.withUnsafeBufferPointer { plans in
+            for i in plans.indices where plans[i].date >= day.start {
+                let plan = plans[i]
+                guard plan.status != .canceled else { continue }
+                if let id = plan.taskID {
+                    if plan.date < day.end { planned.insert(id) }
+                    if done.contains(id) || archived.contains(id) { continue }
+                }
+                if plan.status == .planned, !runningPlans.contains(plan.id) { reminders.append(plan) }
+            }
+        }
+        reminders.sort {
+            if $0.date != $1.date { return $0.date < $1.date }
+            return ($0.startAt ?? .distantFuture) < ($1.startAt ?? .distantFuture)
+        }
+    }
+}
+
+extension V2AppStore {
+    func taskRows(at now: Date = Date()) -> V2TaskRowIndex {
+        if let index = taskRowIndex, index.revision == engine.workspaceRevision,
+           now >= index.day.start, now < index.day.end { return index }
+        let index = V2TaskRowIndex(snapshot: engine.snapshot, revision: engine.workspaceRevision,
+            day: calendar.dateInterval(of: .day, for: now) ?? DateInterval(start: calendar.startOfDay(for: now), duration: 0),
+            runningPlans: Set(engine.openExecutionSegments().compactMap(\.createdFromPlanItemID)))
+        taskRowIndex = index
+        return index
+    }
+}
+
 struct V2TaskNavigation: Equatable {
     enum Destination: String, CaseIterable { case list = "列表", tree = "结构", time = "时间", fishbone = "鱼骨", today = "今天" }
     let id = UUID()
@@ -15,6 +78,7 @@ struct V2TaskNavigation: Equatable {
 
 /// Shared actions act on the current task, regardless of the lens that opened it.
 struct V2TaskActionsView: View {
+    static let feedbackID = "task.actions.feedback"
     @ObservedObject var store: V2AppStore
     let taskID: String
     var compact = false
@@ -31,14 +95,9 @@ struct V2TaskActionsView: View {
     @State private var receiptID: String?
     @State private var feedback: String?
     enum ActionSheet: String, Identifiable { case date, parent, children, newChild; var id: String { rawValue } }
-    private var task: V2Task? { store.engine.snapshot.tasks.first { $0.id == taskID } }
+    private var task: V2Task? { store.engine.task(id: taskID) }
     private var plans: [V2PlanItem] {
-        store.engine.snapshot.planItems.filter { $0.taskID == taskID && $0.status != .canceled }.sorted { $0.date < $1.date }
-    }
-    private var todayPlan: V2PlanItem? { plans.first { store.calendar.isDateInToday($0.date) } }
-    private var inTree: Bool {
-        guard let task else { return false }
-        return task.parentID != nil || task.growth != nil || store.engine.snapshot.tasks.contains { $0.parentID == taskID && $0.status != .archived }
+        store.engine.planItems(forTaskID: taskID).filter { $0.status != .canceled }.sorted { $0.date < $1.date }
     }
 
     var body: some View {
@@ -72,15 +131,18 @@ struct V2TaskActionsView: View {
     }
 
     private var quickActions: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let rows = store.taskRows()
+        let planned = rows.planned.contains(taskID)
+        let inTree = rows.inTree.contains(taskID)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 14) {
                 Button {
                     guard beforeAction(), let task else { return }
                     perform { try store.engine.planTask(task, on: Date(), calendar: store.calendar) }
                 } label: {
-                    Label(todayPlan == nil ? "加入今日" : "已在今日", systemImage: todayPlan == nil ? "sun.max" : "checkmark")
+                    Label(planned ? "已在今日" : "加入今日", systemImage: planned ? "checkmark" : "sun.max")
                         .frame(minHeight: 44).contentShape(Rectangle())
-                }.disabled(todayPlan != nil || task?.status == .done)
+                }.disabled(planned || rows.done.contains(taskID))
                     .accessibilityIdentifier("tasks.quick.today.\(taskID)")
                 Button { open(.parent) } label: {
                     Label(inTree ? "调整树位置" : "加入成长树", systemImage: "arrow.triangle.branch")
@@ -106,6 +168,10 @@ struct V2TaskActionsView: View {
     private var fullActions: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let task {
+                let plans = self.plans
+                let todayPlan = plans.first { store.calendar.isDateInToday($0.date) }
+                let inTree = store.taskRows().inTree.contains(taskID)
+                let reminderIDs = plans.isEmpty ? [] : Set(store.planReminderItems().map(\.id))
                 HStack {
                     Button(todayPlan == nil ? "加入今天" : "已在今天", systemImage: "sun.max") {
                         guard beforeAction(), let current = self.task else { return }
@@ -119,6 +185,9 @@ struct V2TaskActionsView: View {
                         .accessibilityIdentifier("task.actions.schedule")
                 }.buttonStyle(.bordered).controlSize(.large)
                 if task.status == .done { Text("恢复为未完成后，可以再次安排日期。").font(.caption).foregroundStyle(.secondary) }
+                #if os(macOS)
+                actionFeedback
+                #endif
                 ForEach(plans) { plan in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -137,7 +206,7 @@ struct V2TaskActionsView: View {
                                 }.accessibilityIdentifier("task.actions.cancelPlan.\(plan.id)")
                             }
                         }.font(.subheadline).frame(minHeight: 44)
-                        if store.planReminderItems().contains(where: { $0.id == plan.id }) {
+                        if reminderIDs.contains(plan.id) {
                             V2PlanReminderStatusView(store: store, item: plan)
                             Button(plan.startAt == nil ? "设置提醒" : "修改提醒", systemImage: "bell") {
                                 guard beforeAction() else { return }
@@ -168,19 +237,27 @@ struct V2TaskActionsView: View {
                     Button("时间安排") { navigate(.time, planID: (todayPlan ?? plans.first)?.id) }.disabled(plans.isEmpty)
                     Button("鱼骨记录") { navigate(.fishbone) }.disabled(task.status != .done || task.completedAt == nil)
                 }.accessibilityIdentifier("task.actions.locate")
-                if let feedback {
-                    HStack {
-                        Text(feedback).font(.caption).accessibilityIdentifier("task.actions.feedback")
-                        if let receiptID {
-                            Button("撤销") {
-                                guard beforeAction() else { return }
-                                if store.undoTaskChange(receiptID: receiptID) { self.receiptID = nil; self.feedback = "已撤销"; onChange() }
-                                else { self.feedback = store.errorMessage }
-                            }.accessibilityIdentifier("task.actions.undo")
-                        }
-                    }
-                }
+                #if !os(macOS)
+                actionFeedback
+                #endif
             }
+        }
+    }
+
+    @ViewBuilder private var actionFeedback: some View {
+        if let feedback {
+            HStack {
+                Text(feedback).font(.caption).accessibilityIdentifier(Self.feedbackID)
+                if let receiptID {
+                    Button {
+                        guard beforeAction() else { return }
+                        if store.undoTaskChange(receiptID: receiptID) { self.receiptID = nil; self.feedback = "已撤销"; onChange() }
+                        else { self.feedback = store.errorMessage }
+                    } label: {
+                        Text("撤销").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("task.actions.undo")
+                }
+            }.id(Self.feedbackID)
         }
     }
 

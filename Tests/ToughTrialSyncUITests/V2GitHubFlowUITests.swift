@@ -26,12 +26,26 @@ final class V2GitHubFlowUITests: XCTestCase {
         press("sync.status.open")
         press("sync.status.settings")
         if simple { return }
+        if mode == "single" {
+            // One match opens the simple confirmation automatically.
+            press("schedule.github.flow.cancel")
+        }
         press("schedule.github.advanced")
         let search = app.textFields["schedule.github.repoSearch"]
         reveal(search)
         click(search); search.typeText("repository-65\n")
         press("schedule.github.repo.65")
     }
+    private func taskRow(_ title: String) -> XCUIElement {
+        #if os(macOS)
+        let predicate = NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
+                                    "mac.tasks.open.", title + ", 添加：")
+        #else
+        let predicate = NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "tasks.list.open.", title)
+        #endif
+        return app.buttons.matching(predicate).firstMatch
+    }
+
     func testSimpleUniqueScheduleNeedsOnlyOneConfirmation() {
         launch("single", simple: true)
         label("schedule.github.flow.confirmationNotice", contains: "两端不同的任务都会保留")
@@ -42,7 +56,7 @@ final class V2GitHubFlowUITests: XCTestCase {
         label("schedule.github.flow.resultCounts", contains: "3")
         XCTAssertFalse(app.buttons["schedule.github.flow.confirmMerge"].exists)
         press("schedule.github.flow.viewTasks")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "已同步当前任务")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(taskRow("已同步当前任务").waitForExistence(timeout: 10))
     }
     func testSimpleMultipleSchedulesRequireChoosingOneAndCancelDoesNotConnect() {
         launch("multiple", simple: true)
@@ -97,12 +111,15 @@ final class V2GitHubFlowUITests: XCTestCase {
         app.activate()
         return
         #else
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists && item.frame.maxY > keyboard.frame.minY - 110 {
+            // Start the drag in the form. A full-screen swipe starts on the software keyboard.
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.46))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.23))
+            from.press(forDuration: 0.05, thenDragTo: to)
+        }
         for _ in 0..<8 where !item.isHittable {
-            #if os(macOS)
-            app.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -260)
-            #else
             app.swipeUp()
-            #endif
         }
         XCTAssertTrue(item.isHittable, app.debugDescription)
         #endif
@@ -147,20 +164,20 @@ final class V2GitHubFlowUITests: XCTestCase {
     func testMultiFilePreviewMergeAndViewCurrentTasks() {
         launch(); connectAndMerge()
         press("schedule.github.flow.viewTasks")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "已同步当前任务")).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(taskRow("已同步当前任务").waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(app.buttons["schedule.github.flow.viewTasks"].exists)
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = "github-import-current"; attachment.lifetime = .keepAlways; add(attachment)
         #if os(macOS)
         app.terminate(); app.launch()
-        press("mac.nav.core.tasks.任务")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "已同步当前任务")).firstMatch.waitForExistence(timeout: 10))
+        press("mac.nav.tasks.任务")
+        XCTAssertTrue(taskRow("已同步当前任务").waitForExistence(timeout: 10))
         #endif
     }
     func testMergeAndViewCompletedTasks() {
         launch(); connectAndMerge()
         press("schedule.github.flow.viewCompleted")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "已同步完成任务")).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == %@", "已同步当前任务")).firstMatch.isHittable)
+        XCTAssertTrue(taskRow("已同步完成任务").waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(taskRow("已同步当前任务").exists)
         #if os(iOS)
         press("tasks.lens.structure")
         XCTAssertTrue(app.buttons["growth.roots"].waitForExistence(timeout: 10))
@@ -187,6 +204,7 @@ final class V2GitHubFlowUITests: XCTestCase {
         #else
         let old = field.value as? String ?? ""
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + value)
+        XCTAssertEqual(field.value as? String, value)
         #endif
     }
     func testManualPathWorksAfterFailedDiscoveryAndCancelLeavesBindingUnchanged() {
@@ -213,15 +231,15 @@ final class V2GitHubFlowUITests: XCTestCase {
         press("schedule.github.flow.primary")
         label("schedule.github.flow.resultCounts", contains: "0")
         press("schedule.github.flow.viewTasks")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "手机保留任务")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(taskRow("手机保留任务").waitForExistence(timeout: 10))
     }
     func testCancelMergeKeepsOnlyLocalTasks() {
         launch(); connectAndMerge(confirm: false)
         press("schedule.github.flow.cancelMerge")
         label("schedule.github.flow.resultTitle", contains: "已取消合并")
         press("schedule.github.flow.viewTasks")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "手机保留任务")).firstMatch.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == %@", "已同步当前任务")).firstMatch.exists)
+        XCTAssertTrue(taskRow("手机保留任务").waitForExistence(timeout: 10))
+        XCTAssertFalse(taskRow("已同步当前任务").exists)
     }
 
     func testDiscoveryFailureCanRetryWithoutShowingEmptyState() {

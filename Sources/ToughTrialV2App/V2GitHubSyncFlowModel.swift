@@ -238,8 +238,7 @@ final class V2GitHubSyncFlowModel: ObservableObject {
         let location = makeLocation(path: path)
         runValidation {
             let revision = try await self.readAction(location)
-            let document = try V2ScheduleMarkdown.decode(revision.content)
-            try V2ScheduleMarkdown.validate(document)
+            let document = try await V2ScheduleMarkdown.decodeInBackground(revision.content)
             return ValidatedFile(location: location, revision: revision, document: document)
         }
     }
@@ -448,8 +447,7 @@ final class V2GitHubSyncFlowModel: ObservableObject {
         runValidation {
             let revision = try await self.readAction(location)
             guard expectedSHA == nil || revision.sha == expectedSHA else { throw FlowError.fileChanged }
-            let document = try V2ScheduleMarkdown.decode(revision.content)
-            try V2ScheduleMarkdown.validate(document)
+            let document = try await V2ScheduleMarkdown.decodeInBackground(revision.content)
             return ValidatedFile(location: location, revision: revision, document: document)
         }
     }
@@ -530,7 +528,7 @@ final class V2GitHubSyncFlowModel: ObservableObject {
         }
         let revision = try await readAction(location)
         guard revision.sha == confirmationSHA else { throw FlowError.fileChanged }
-        _ = try V2ScheduleMarkdown.decode(revision.content)
+        _ = try await V2ScheduleMarkdown.decodeInBackground(revision.content)
     }
 
     private func startDiscovery(continuing previous: V2GitHubScheduleDiscovery?, clearPrevious: Bool) {

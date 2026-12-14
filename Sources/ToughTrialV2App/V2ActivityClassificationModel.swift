@@ -23,38 +23,52 @@ final class V2ActivityClassificationModel: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var message: String?
     private let engine: V2Engine
-    private let fileURL: URL
+    private let fileURL: URL?
     private let client: () throws -> any V2ActivityTagClient
     private let onChange: () -> Void
     private var worker: Task<Void, Never>?
     private var generation = UUID()
-    private var knownIDs: Set<String>
+    private var knownIDs = Set<String>()
+    private var observedRevision: UInt64?
     private var automaticIDs: [String] = []
     private var automaticPaused = false
 
-    init(engine: V2Engine, fileURL: URL, client: @escaping () throws -> any V2ActivityTagClient,
+    init(engine: V2Engine, fileURL: URL?, client: @escaping () throws -> any V2ActivityTagClient,
          onChange: @escaping () -> Void) {
         self.engine = engine; self.fileURL = fileURL; self.client = client; self.onChange = onChange
-        knownIDs = Set(engine.snapshot.tasks.map(\.id))
-        if let data = try? Data(contentsOf: fileURL), let saved = try? JSONDecoder().decode(SavedState.self, from: data) {
+        if let fileURL, let data = try? Data(contentsOf: fileURL), let saved = try? JSONDecoder().decode(SavedState.self, from: data) {
             batch = saved.batch; history = saved.history; automaticIDs = saved.automaticIDs
             if var current = batch { recoverCommittedResults(&current); batch = current }
             for index in history.indices { recoverCommittedResults(&history[index]) }
         }
-        // Include pre-existing unclassified tasks, but preserve explicit manual clearing
-        // and ignored suggestions. Missing local queue files no longer lose this work.
-        let pending = engine.snapshot.tasks.filter { $0.activityTag == nil && $0.activityTagRevision == nil && $0.activityTagSuggestion == nil }
-        for task in pending where !automaticIDs.contains(task.id) { automaticIDs.append(task.id) }
+        let hadPendingWork = !automaticIDs.isEmpty
+        reconcileAutomaticQueue()
+        // No worker will start to save the reconciled queue when it is empty.
+        if hadPendingWork && automaticIDs.isEmpty { persist() }
+        observedRevision = engine.taskIdentityRevision
+    }
+
+    // Reconcile a restored queue or a changed task list in one pass. Discarding
+    // missing IDs one at a time used to rewrite the entire file for each ID.
+    private func reconcileAutomaticQueue() {
+        var current = Set<String>(), eligible = Set<String>()
+        var additions: [String] = []
+        for task in engine.snapshot.tasks where current.insert(task.id).inserted {
+            guard task.activityTag == nil, task.activityTagRevision == nil,
+                  task.activityTagSuggestion == nil else { continue }
+            eligible.insert(task.id)
+            if !knownIDs.contains(task.id) { additions.append(task.id) }
+        }
+        knownIDs = current
+        automaticIDs = (automaticIDs + additions).filter { eligible.remove($0) != nil }
         automaticPendingCount = automaticIDs.count
     }
 
     func observeNewTasks() {
-        let tasks = engine.snapshot.tasks
-        let new = tasks.filter { !knownIDs.contains($0.id) && $0.activityTag == nil }
-        knownIDs.formUnion(tasks.map(\.id))
-        automaticIDs.append(contentsOf: new.map(\.id))
-        automaticPendingCount = automaticIDs.count
-        guard persist() else { return }
+        guard observedRevision != engine.taskIdentityRevision else { return }
+        reconcileAutomaticQueue()
+        guard persist() else { observedRevision = nil; return }
+        observedRevision = engine.taskIdentityRevision
         if worker == nil && !automaticPaused && !automaticIDs.isEmpty { runAutomatic() }
     }
 
@@ -145,12 +159,16 @@ final class V2ActivityClassificationModel: ObservableObject {
                 let id = self.automaticIDs[0]
                 do {
                     _ = try await self.classify(id, replacingManual: false)
-                    self.automaticIDs.removeAll { $0 == id }
+                    guard self.generation == token, !Task.isCancelled else { break }
+                    guard self.automaticIDs.first == id else { continue }
+                    self.automaticIDs.removeFirst()
                     self.automaticPendingCount = self.automaticIDs.count
                     guard self.persist() else { break }
                 }
                 catch is CancellationError { break }
                 catch let error as V2ActivityTagError where error == .staleTask || error == .staleCatalog {
+                    guard self.generation == token, !Task.isCancelled else { break }
+                    guard self.automaticIDs.first == id else { continue }
                     if staleRetries.insert(id).inserted {
                         self.automaticIDs.removeFirst(); self.automaticIDs.append(id)
                     } else {
@@ -161,9 +179,12 @@ final class V2ActivityClassificationModel: ObservableObject {
                     guard self.persist() else { break }
                 }
                 catch {
+                    guard self.generation == token, !Task.isCancelled else { break }
+                    guard self.automaticIDs.first == id else { continue }
                     self.message = "任务已保存，活动标签待分类：\(error.localizedDescription)"
                     self.automaticPaused = true; _ = self.persist(); break
                 }
+                await Task.yield()
             }
             guard self.generation == token else { return }
             self.worker = nil; self.isRunning = false
@@ -172,15 +193,16 @@ final class V2ActivityClassificationModel: ObservableObject {
     private func classify(_ id: String, replacingManual: Bool) async throws -> String? {
         let batchID = replacingManual ? batch?.id : nil
         let before = engine.snapshot
-        guard let task = before.tasks.first(where: { $0.id == id }),
-              let fingerprint = V2ActivityTag.inputFingerprint(taskID: id, in: before) else { return nil }
+        guard let task = engine.task(id: id) else { return nil }
         if !replacingManual && (task.activityTag != nil || task.activityTagRevision != nil || task.activityTagSuggestion != nil) { return nil }
+        let service = try client()
+        guard let fingerprint = V2ActivityTag.inputFingerprint(taskID: id, in: before) else { return nil }
         let revision = before.activityTagCatalogRevision
         var ancestors = V2GrowthTree.path(to: id, in: before.tasks).dropLast().map(\.title)
         if let contextID = task.contextID, let context = before.taskContexts.first(where: { $0.id == contextID }) {
             ancestors.insert(context.title + "\n" + context.note, at: 0)
         }
-        let outcome = try await client().classify(.init(task: task, ancestorTitles: ancestors, tags: before.activityTags))
+        let outcome = try await service.classify(.init(task: task, ancestorTitles: ancestors, tags: before.activityTags))
         try Task.checkCancellation()
         let receipt: String?
         switch outcome {
@@ -212,6 +234,7 @@ final class V2ActivityClassificationModel: ObservableObject {
         return receipt
     }
     @discardableResult private func persist() -> Bool {
+        guard let fileURL else { return true }
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(SavedState(batch: batch, history: history, automaticIDs: automaticIDs))

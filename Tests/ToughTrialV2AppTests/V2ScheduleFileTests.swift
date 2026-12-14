@@ -3,6 +3,64 @@ import ToughTrialV2Core
 @testable import ToughTrial
 
 final class V2ScheduleFileTests: XCTestCase {
+    func testMissingBoundFileLeavesSnapshotAndBindingUntouched() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("日程.md")
+        let disk = V2JSONSnapshotStore(fileURL: directory.appendingPathComponent("snapshot.json"))
+        let engine = V2Engine(store: disk)
+        let date = Date(timeIntervalSince1970: 1_795_000_000)
+        _ = try engine.createTask(title: "保留本地任务", at: date)
+        let document = try engine.prepareScheduleDocument(timeZoneIdentifier: "UTC")
+        try Data(V2ScheduleMarkdown.encode(document).utf8).write(to: file)
+        let original = try V2ScheduleFileIO.read(url: file)
+        try engine.recordScheduleFileWrite(document, bookmark: original.bookmark, fileName: file.lastPathComponent, at: date)
+        XCTAssertEqual(try V2Engine.load(from: disk).snapshot, engine.snapshot)
+        try FileManager.default.removeItem(at: file)
+        let bytes = try Data(contentsOf: disk.fileURL)
+        let bookmark = try XCTUnwrap(engine.snapshot.scheduleDocumentState?.bookmark)
+        XCTAssertThrowsError(try V2ScheduleFileIO.read(bookmark: bookmark)) {
+            XCTAssertEqual($0 as? V2ScheduleFileIO.FileError, .unavailable)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(try Data(contentsOf: disk.fileURL), bytes)
+        XCTAssertEqual(try V2Engine.load(from: disk).snapshot, engine.snapshot)
+    }
+
+    @MainActor
+    func testFileLimitRoundTripPreservesBytesAndRejectsOversizedReplacement() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("schedule.md")
+        let disk = V2JSONSnapshotStore(fileURL: directory.appendingPathComponent("local.json"))
+        let engine = try V2Engine.load(from: disk)
+        _ = try engine.createTask(title: "Offline")
+        let original = try await engine.prepareScheduleDocument(timeZoneIdentifier: "UTC", validate: {})
+        var remote = original
+        remote.tasks[0].title = "Imported"
+        let content = try await V2ScheduleMarkdown.encodeInBackground(remote)
+        let bytes = Data((String(repeating: "x", count: 1_000_000 - content.utf8.count - 1) + "\n" + content).utf8)
+        XCTAssertEqual(bytes.count, 1_000_000)
+        try bytes.write(to: url)
+        let read = try V2ScheduleFileIO.read(url: url)
+        try engine.recordScheduleFileWrite(original, bookmark: read.bookmark)
+        let incoming = try await V2ScheduleMarkdown.decodeInBackground(String(decoding: read.data, as: UTF8.self))
+        try await engine.importScheduleDocument(incoming, expectedRevision: engine.revision, requestID: "bound",
+            bookmark: read.bookmark, validate: {})
+        XCTAssertEqual(try V2Engine.load(from: disk).snapshot.tasks.first?.title, "Imported")
+        try V2ScheduleFileIO.write(read.data, replacing: read)
+        let oversized = bytes + Data([10])
+        XCTAssertThrowsError(try V2ScheduleFileIO.write(oversized, replacing: read))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        try oversized.write(to: url)
+        XCTAssertThrowsError(try V2ScheduleFileIO.read(url: url))
+        XCTAssertEqual(try Data(contentsOf: url), oversized)
+        try await engine.restoreScheduleDocumentVersion(id: "bound", validate: {})
+        XCTAssertEqual(try V2Engine.load(from: disk).snapshot.tasks.first?.title, "Offline")
+    }
+
     func testBoundFileRoundTripAndConcurrentEditProtection() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -2,6 +2,11 @@ import Foundation
 import ToughTrialV2Core
 
 extension V2AppStore {
+    func refreshOutboxCount() {
+        let count = engine.snapshot.outbox.count
+        if outboxCount.value != count { outboxCount.send(count) }
+    }
+
     func retryModuleOutbox() async {
         let kinds = Set(engine.snapshot.outbox.map(\.kind))
         for kind in kinds where engine.moduleRuntime.availability(kind.moduleID).isActive {
@@ -54,6 +59,7 @@ extension V2AppStore {
             }
             do {
                 try engine.finishOutboxJob(id: job.id, failureCode: failure, at: Date())
+                refreshOutboxCount()
                 V2UsageTrace.shared.record(.init(kind: failure == nil ? .jobFinished : .jobDeferred,
                     operationID: job.id, moduleID: job.kind.moduleID, commandID: job.kind.rawValue))
             }

@@ -95,6 +95,18 @@ final class V2SyncStatusUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sync.status.error"].exists)
     }
 
+    func testOversizedScheduleExplainsLimitAndAllowsManualRetry() {
+        launch("oversized")
+        waitLabel(visibleButton("sync.status.open"), contains: "同步未完成")
+        press("sync.status.open")
+        waitLabel(app.staticTexts["sync.status.error"], contains: "1 MB")
+        waitLabel(app.staticTexts["sync.status.error"], contains: "本地修改已保留")
+        press("sync.status.now")
+        waitLabel(app.staticTexts["sync.status.feedback"], contains: "本次手动同步完成")
+        XCTAssertFalse(app.staticTexts["sync.status.error"].exists)
+        waitLabel(app.staticTexts["sync.status.changes.tasks"], contains: "新增 1 · 更新 1")
+    }
+
     func testConflictDisablesSyncAndOpensResolutionPage() {
         launch("conflict")
         waitLabel(visibleButton("sync.status.open"), contains: "冲突待处理")

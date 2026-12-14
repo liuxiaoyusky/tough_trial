@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor
 final class V2ExecutionCorrectionUITests: XCTestCase {
-    func testTodayDefaultAndExecutionEditorCancelSaveUndo() {
+    func testTodayDefaultAndExecutionEditorCancelSaveUndo() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
@@ -26,12 +26,18 @@ final class V2ExecutionCorrectionUITests: XCTestCase {
         XCTAssertEqual(record.label, before)
         record.tap()
         XCTAssertTrue(app.buttons["execution.save"].waitForExistence(timeout: 3))
-        let time = app.datePickers["execution.end"].buttons.matching(NSPredicate(format: "label MATCHES '[0-9]{1,2}:[0-9]{2}'")).firstMatch
-        let hour = Int(time.label.split(separator: ":")[0])!
+        func clock(_ id: String) -> XCUIElement {
+            app.datePickers[id].buttons.matching(NSPredicate(format: "label MATCHES '[0-9]{1,2}:[0-9]{2}'")).firstMatch
+        }
+        let end = clock("execution.end")
+        let endHour = try XCTUnwrap(Int(end.label.prefix(while: { $0 != ":" })))
+        // At midnight shorten the same twelve-hour fixture from the start instead.
+        let time = endHour == 0 ? clock("execution.start") : end
+        let hour = try XCTUnwrap(Int(time.label.prefix(while: { $0 != ":" })))
         time.tap()
         let wheel = app.pickerWheels.firstMatch
         XCTAssertTrue(wheel.waitForExistence(timeout: 3), app.debugDescription)
-        wheel.adjust(toPickerWheelValue: String(max(0, hour - 1)))
+        wheel.adjust(toPickerWheelValue: String(format: "%02d", endHour == 0 ? hour + 1 : hour - 1))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.8)).tap()
         XCTAssertTrue(app.buttons["execution.save"].isEnabled)
         app.buttons["execution.save"].tap()

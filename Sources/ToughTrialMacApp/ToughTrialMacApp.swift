@@ -48,7 +48,7 @@ struct ToughTrialMacApp: App {
                 } else if let startupError {
                     ContentUnavailableView("本机资料暂时无法打开", systemImage: "externaldrive.badge.exclamationmark",
                         description: Text(startupError + "\n原始文件未被重置，请恢复文件后重新启动。"))
-                } else { ProgressView().task { loadWorkspace() } }
+                } else { ProgressView("正在打开本地资料…").task { await loadWorkspace() } }
             }
             .frame(minWidth: 1100, minHeight: 700)
             .background(V2Theme.page)
@@ -71,7 +71,7 @@ struct ToughTrialMacApp: App {
         }
     }
 
-    private func loadWorkspace() {
+    private func loadWorkspace() async {
         do {
             let directory: URL
             #if DEBUG
@@ -87,9 +87,12 @@ struct ToughTrialMacApp: App {
                 directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                     appropriateFor: nil, create: true).appendingPathComponent("ToughTrialMac", isDirectory: true)
             }
-            let loaded = try MacAppModel(directory: directory)
+            let loaded = try await MacAppModel(opening: directory)
+            guard !Task.isCancelled else { return }
             model = loaded
             delegate.model = loaded
-        } catch { startupError = "请检查资料文件格式与访问权限。" }
+        } catch {
+            if !Task.isCancelled { startupError = "请检查资料文件格式与访问权限。" }
+        }
     }
 }

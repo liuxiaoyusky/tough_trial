@@ -8,7 +8,7 @@ final class V2UnifiedTaskInputUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launch()
-        app.tabBars.buttons["今天"].tap()
+        app.buttons["root.tab.today"].tap()
         app.buttons["today.quickAdd"].tap()
         let document = app.textViews["today.quickAdd.document"]
         XCTAssertTrue(document.waitForExistence(timeout: 3))
@@ -21,8 +21,8 @@ final class V2UnifiedTaskInputUITests: XCTestCase {
         app.buttons["继续编辑"].tap()
         XCTAssertEqual(document.value as? String, "今日统一输入\n今日备注不会丢失")
         app.buttons["today.quickAdd.submit"].tap()
-        XCTAssertTrue(app.staticTexts["今日统一输入"].firstMatch.waitForExistence(timeout: 3))
-        app.tabBars.buttons["任务"].tap()
+        XCTAssertTrue(app.buttons["today.plan.今日统一输入"].waitForExistence(timeout: 3))
+        app.buttons["root.tab.tasks"].tap()
         app.buttons["今日统一输入"].tap()
         XCTAssertEqual(app.buttons["tasks.detail.note"].label, "今日备注不会丢失")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -33,7 +33,7 @@ final class V2UnifiedTaskInputUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launch()
-        app.tabBars.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
         app.buttons["tasks.lens.time"].tap()
         app.buttons["tasks.capture.open"].tap()
         let document = app.textViews["tasks.timeCapture.document"]
@@ -61,7 +61,7 @@ final class V2UnifiedTaskInputUITests: XCTestCase {
         app.buttons["继续编辑"].tap()
         XCTAssertEqual(document.value as? String, taskDocument)
         app.buttons["quick.task.save"].tap()
-        app.tabBars.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
         app.buttons["快捷长备注"].tap()
         XCTAssertEqual(app.buttons["tasks.detail.note"].label, content)
     }
@@ -71,7 +71,7 @@ final class V2UnifiedTaskInputUITests: XCTestCase {
         app.resetAuthorizationStatus(for: .microphone)
         app.launchEnvironment["TOUGH_TRIAL_UI_TEST_EMPTY"] = "1"
         app.launch()
-        app.tabBars.buttons["任务"].tap()
+        app.buttons["root.tab.tasks"].tap()
         app.buttons["tasks.capture.open"].tap()
         let document = app.textViews["tasks.capture.document"]
         XCTAssertTrue(document.waitForExistence(timeout: 3))

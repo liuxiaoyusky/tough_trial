@@ -183,7 +183,7 @@ struct V2SyncStatusView: View {
         switch failure {
         case .network: "网络暂时不可用，本地修改已保留，连接恢复后会重试。"
         case .authorization: "同步凭据暂时不可用，请打开同步设置查看原因。"
-        case .invalidDocument: "远端日程格式需要检查，本地修改已保留。"
+        case .invalidDocument: "请检查日程文件格式和大小（上限 1 MB），处理后手动重试。本地修改已保留。"
         case .concurrentChange: "另一端仍在修改，本地修改已保留，请重试。"
         case .other: "上次同步未完成，本地修改已保留，请查看设置或重试。"
         }

@@ -10,6 +10,7 @@ struct V2PluginsView: View {
     @State private var packagePreview: V2PluginInstallPreview?
     @State private var uninstallID: String?
     @State private var issue: String?
+    @State private var pendingCount = 0
 
     var body: some View {
         if V2ReleaseScope.isAppStore {
@@ -55,9 +56,9 @@ struct V2PluginsView: View {
                 }
             }
             if let problem = plugins.issue { Text(problem).foregroundStyle(.orange) }
-            if !appStore.engine.snapshot.outbox.isEmpty {
+            if pendingCount > 0 {
                 Section("后续处理") {
-                    Text("内容已保存，提醒或同步待重试（\(appStore.engine.snapshot.outbox.count)）")
+                    Text("内容已保存，提醒或同步待重试（\(pendingCount)）")
                         .font(.subheadline).foregroundStyle(.secondary)
                     Button("重试") {
                         Task { await appStore.retryModuleOutbox() }
@@ -136,6 +137,7 @@ struct V2PluginsView: View {
         }
         .scrollContentBackground(.hidden).background(V2Theme.page)
         .navigationTitle("功能与插件").v2InlineNavigationTitle()
+        .onReceive(appStore.outboxCount) { pendingCount = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .v2ModulesChanged)) { _ in
             guard let current = packagePreview else { return }
             do {

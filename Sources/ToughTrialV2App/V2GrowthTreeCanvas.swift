@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreText
 import ToughTrialV2Core
 
 /// Shared upright growth-tree canvas used by the iPhone and Mac task workspaces.
@@ -8,7 +9,7 @@ struct V2GrowthTreeCanvas: View {
     var root: V2GrowthTreeLayout.Node
     @Binding var selectedID: String?
     @Binding var expanded: Set<String>
-    var focusID: String?
+    @Binding var focusID: String?
     var fitRequest: Int
     var onOpen: (String) -> Void
     var onFocus: (String) -> Void
@@ -18,23 +19,74 @@ struct V2GrowthTreeCanvas: View {
     @State private var dragOrigin: CGSize?
     @State private var magnifyOrigin: CGFloat?
     @State private var cachedLayout: V2GrowthTreeLayout.Result?
-    @State private var previousEntries: [V2GrowthTreeLayout.Entry] = []
-    @State private var previousWorldSize = CGSize.zero
-    @State private var didAppear = false
+    @State private var pendingFit: Measurement?
     @State private var lastRootID = ""
     @State private var lastExpanded: Set<String> = []
+    @State private var viewportSize = CGSize.zero
 
-    private var layout: V2GrowthTreeLayout.Result {
-        cachedLayout ?? V2GrowthTreeLayout.layout(root: root, expanded: expanded)
+    private struct Measurement: Equatable, Sendable {
+        let root: V2GrowthTreeLayout.Node
+        let expanded: Set<String>
     }
 
     var body: some View {
         GeometryReader { viewport in
+            let request = root.id == lastRootID ? Measurement(root: root, expanded: expanded) : nil
+            ZStack {
+                if let cachedLayout, request != nil {
+                    canvas(cachedLayout)
+                } else {
+                    Color(red: 0.973, green: 0.980, blue: 0.969)
+                        .overlay { ProgressView().accessibilityLabel("正在排列成长树") }
+                }
+            }
+            .onChange(of: viewport.size, initial: true) { _, size in viewportSize = size }
+            .onChange(of: root.id, initial: true) { _, newID in
+                guard newID != lastRootID else { return }
+                saveCurrentRoot()
+                restoreExpansion(rootID: newID)
+            }
+            .onChange(of: fitRequest) { _, _ in
+                requestFit()
+            }
+            .task(id: request) {
+                guard let request, !Task.isCancelled, request.root.id == lastRootID, request.expanded == expanded else { return }
+                if lastExpanded != request.expanded {
+                    lastExpanded = request.expanded
+                    UserDefaults.standard.set(Array(lastExpanded).sorted(), forKey: expandedStorageKey(request.root.id))
+                }
+                let measured = await Task.detached(priority: .userInitiated) {
+                    V2GrowthTreeLayout.layout(root: request.root, expanded: request.expanded)
+                }.value
+                // Changing roots, editing, folding or leaving cancels the old view task.
+                guard !Task.isCancelled, request.root.id == lastRootID, request.expanded == expanded else { return }
+                if cachedLayout == nil {
+                    restoreViewport(layout: measured, viewport: viewportSize)
+                } else if let focusID, cachedLayout?.entry(id: focusID) == nil, measured.entry(id: focusID) != nil {
+                    focus(focusID, layout: measured, fittedScale: fitScale(for: measured, in: viewportSize))
+                } else {
+                    preserveViewportAnchor(layout: measured, viewport: viewportSize,
+                                           fittedScale: fitScale(for: measured, in: viewportSize))
+                }
+                // A user can ask to fit while the preceding layout is still visible.
+                if pendingFit == request {
+                    fit(to: fitScale(for: measured, in: viewportSize))
+                    saveViewport(for: request.root.id)
+                }
+                pendingFit = nil
+                cachedLayout = measured
+            }
+        }
+        .onDisappear { saveCurrentRoot() }
+    }
+
+    private func canvas(_ measured: V2GrowthTreeLayout.Result) -> some View {
+        GeometryReader { viewport in
             let size = viewport.size
-            let measured = layout
             let fittedScale = fitScale(for: measured, in: size)
             let activeScale = zoom > 0 ? zoom : fittedScale
             let center = CGPoint(x: size.width / 2 + pan.width, y: size.height / 2 + pan.height)
+            let region = V2GrowthTreeArtwork.drawingBounds(layout: measured, viewport: size, pan: pan, scale: activeScale)
             let visibleTargets = hitTargets(for: measured, viewport: size, scale: activeScale)
 
             ZStack {
@@ -43,20 +95,19 @@ struct V2GrowthTreeCanvas: View {
                     .gesture(panGesture)
                     .simultaneousGesture(magnifyGesture(fittedScale: fittedScale))
 
-                V2GrowthTreeArtwork(
-                    layout: measured,
-                    selectedID: selectedID,
-                    expanded: expanded
-                )
-                .frame(width: measured.width, height: measured.height)
-                .scaleEffect(activeScale, anchor: .center)
-                .position(center)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                if !region.isEmpty {
+                    V2GrowthTreeArtwork(layout: measured, selectedID: selectedID,
+                                        region: region, scale: activeScale)
+                        .frame(width: region.width * activeScale, height: region.height * activeScale)
+                        .position(x: center.x + (region.midX - measured.width / 2) * activeScale,
+                                  y: center.y + (region.midY - measured.height / 2) * activeScale)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
 
                 ForEach(visibleTargets) { target in
                     targetButton(target)
-                        .position(screenPoint(target.point, layout: measured, viewport: size, scale: activeScale))
+                        .position(screenPoint(target.point, layout: measured, center: center, scale: activeScale))
                 }
             }
             .clipped()
@@ -69,49 +120,12 @@ struct V2GrowthTreeCanvas: View {
             .accessibilityLabel("成长树")
             .accessibilityHint("拖动空白处平移，双指缩放。选择任务名称查看详情，选择分叉圆点展开或收起子分支。")
             .accessibilityIdentifier("growth.canvas")
-            .onAppear {
-                guard !didAppear else { return }
-                didAppear = true
-                cachedLayout = measured
-                let hasSavedViewport = restoreRoot(rootID: root.id, viewport: size)
-                if !hasSavedViewport, let focusID, focusID != root.id {
-                    let restoredLayout = layout
-                    focus(focusID, layout: restoredLayout, fittedScale: fitScale(for: restoredLayout, in: size))
-                }
-            }
-            .onDisappear { saveCurrentRoot() }
-            .onChange(of: root) { _, newRoot in
-                let updatedLayout = V2GrowthTreeLayout.layout(root: newRoot, expanded: expanded)
-                cachedLayout = updatedLayout
-                if newRoot.id == lastRootID {
-                    preserveViewportAnchor(layout: updatedLayout, viewport: size, fittedScale: fitScale(for: updatedLayout, in: size))
-                }
-            }
-            .onChange(of: root.id) { _, newRootID in
-                saveCurrentRoot()
-                lastRootID = newRootID
-                let hasSavedViewport = restoreRoot(rootID: newRootID, viewport: size)
-                if !hasSavedViewport, let focusID, focusID != newRootID {
-                    let restoredLayout = layout
-                    focus(focusID, layout: restoredLayout, fittedScale: fitScale(for: restoredLayout, in: size))
-                }
-            }
-            .onChange(of: expanded) { _, newValue in
-                lastExpanded = newValue
-                guard !lastRootID.isEmpty else { return }
-                UserDefaults.standard.set(Array(newValue).sorted(), forKey: expandedStorageKey(lastRootID))
-                let updatedLayout = V2GrowthTreeLayout.layout(root: root, expanded: newValue)
-                cachedLayout = updatedLayout
-                preserveViewportAnchor(layout: updatedLayout, viewport: size, fittedScale: fitScale(for: updatedLayout, in: size))
-            }
             .onChange(of: zoom) { _, _ in saveViewport(for: root.id) }
             .onChange(of: pan) { _, _ in saveViewport(for: root.id) }
             .onChange(of: focusID) { _, newValue in
-                guard let newValue else { fit(layout: measured, fittedScale: fittedScale); return }
+                guard let newValue, newValue != root.id else { requestFit(); return }
+                pendingFit = nil
                 focus(newValue, layout: measured, fittedScale: fittedScale)
-            }
-            .onChange(of: fitRequest) { _, _ in
-                fit(layout: measured, fittedScale: fittedScale)
             }
             .onChange(of: size) { _, newSize in
                 guard newSize.width > 0, newSize.height > 0 else { return }
@@ -124,6 +138,7 @@ struct V2GrowthTreeCanvas: View {
     private var panGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
+                pendingFit = nil
                 let origin = dragOrigin ?? pan
                 if dragOrigin == nil { dragOrigin = origin }
                 pan = CGSize(
@@ -137,6 +152,7 @@ struct V2GrowthTreeCanvas: View {
     private func magnifyGesture(fittedScale: CGFloat) -> some Gesture {
         MagnifyGesture()
             .onChanged { value in
+                pendingFit = nil
                 if magnifyOrigin == nil { magnifyOrigin = zoom > 0 ? zoom : fittedScale }
                 zoom = min(max((magnifyOrigin ?? fittedScale) * value.magnification, 0.012), 3.2)
             }
@@ -150,10 +166,14 @@ struct V2GrowthTreeCanvas: View {
         return min(max(min(widthScale, heightScale) * 0.94, 0.012), 1.4)
     }
 
-    private func fit(layout: V2GrowthTreeLayout.Result, fittedScale: CGFloat) {
+    private func requestFit() {
+        pendingFit = Measurement(root: root, expanded: expanded)
+        if let cachedLayout { fit(to: fitScale(for: cachedLayout, in: viewportSize)) }
+    }
+
+    private func fit(to fittedScale: CGFloat) {
         zoom = fittedScale
         pan = .zero
-        remember(layout)
     }
 
     private func focus(
@@ -162,17 +182,16 @@ struct V2GrowthTreeCanvas: View {
         fittedScale: CGFloat
     ) {
         if id == root.id {
-            fit(layout: layout, fittedScale: fittedScale)
+            fit(to: fittedScale)
             return
         }
-        guard let entry = layout.entries.first(where: { $0.id == id }) else { return }
+        guard let entry = layout.entry(id: id) else { return }
         let targetScale = min(max(max(fittedScale * 1.55, 0.44), zoom), 1.35)
         zoom = targetScale
         pan = CGSize(
             width: -(CGFloat(entry.x) - CGFloat(layout.width) / 2) * targetScale,
             height: -(CGFloat(entry.y) - CGFloat(layout.height) / 2) * targetScale
         )
-        remember(layout)
     }
 
     private func preserveViewportAnchor(
@@ -180,57 +199,56 @@ struct V2GrowthTreeCanvas: View {
         viewport: CGSize,
         fittedScale: CGFloat
     ) {
-        let anchorID = [selectedID, focusID, root.id].compactMap { $0 }.first { id in
-            previousEntries.contains(where: { $0.id == id }) && newLayout.entries.contains(where: { $0.id == id })
-        }
-        let oldEntry = anchorID.flatMap { id in previousEntries.first(where: { $0.id == id }) }
-        let newEntry = anchorID.flatMap { id in newLayout.entries.first(where: { $0.id == id }) }
-
-        if let oldEntry, let newEntry, previousWorldSize.width > 0 {
-            let scale = zoom > 0 ? zoom : fittedScale
-            let oldScreen = CGPoint(
-                x: viewport.width / 2 + pan.width + (CGFloat(oldEntry.x) - previousWorldSize.width / 2) * scale,
-                y: viewport.height / 2 + pan.height + (CGFloat(oldEntry.y) - previousWorldSize.height / 2) * scale
+        guard let oldLayout = cachedLayout else { return }
+        let scale = zoom > 0 ? zoom : fittedScale
+        for id in [selectedID, focusID, root.id].compactMap({ $0 }) {
+            guard let old = oldLayout.entry(id: id), let new = newLayout.entry(id: id) else { continue }
+            pan = CGSize(
+                width: pan.width + (old.x - new.x + (newLayout.width - oldLayout.width) / 2) * scale,
+                height: pan.height + (old.y - new.y + (newLayout.height - oldLayout.height) / 2) * scale
             )
-            let newScreen = CGPoint(
-                x: viewport.width / 2 + pan.width + (CGFloat(newEntry.x) - CGFloat(newLayout.width) / 2) * scale,
-                y: viewport.height / 2 + pan.height + (CGFloat(newEntry.y) - CGFloat(newLayout.height) / 2) * scale
-            )
-            pan.width += oldScreen.x - newScreen.x
-            pan.height += oldScreen.y - newScreen.y
+            break
         }
-
-        previousEntries = newLayout.entries
-        previousWorldSize = CGSize(width: newLayout.width, height: newLayout.height)
+        fitIfOutside(newLayout, viewport: viewport)
     }
 
-    private func remember(_ layout: V2GrowthTreeLayout.Result) {
-        previousEntries = layout.entries
-        previousWorldSize = CGSize(width: layout.width, height: layout.height)
+    private func fitIfOutside(_ layout: V2GrowthTreeLayout.Result, viewport: CGSize) {
+        guard viewport.width > 0, viewport.height > 0 else { return }
+        if abs(pan.width) >= (layout.width * zoom + viewport.width) / 2 ||
+            abs(pan.height) >= (layout.height * zoom + viewport.height) / 2 {
+            fit(to: fitScale(for: layout, in: viewport))
+        }
     }
 
     /// Only view preferences are stored here. Task contents and completion data
     /// remain in the app's normal task store.
-    @discardableResult
-    private func restoreRoot(rootID: String, viewport: CGSize) -> Bool {
+    private func restoreExpansion(rootID: String) {
+        pendingFit = nil
+        cachedLayout = nil
         lastRootID = rootID
         let savedExpansion = UserDefaults.standard.stringArray(forKey: expandedStorageKey(rootID))
         var restoredExpanded = savedExpansion.map(Set.init) ?? allNodeIDs(root)
         // An explicit move/focus must reveal its destination even if this root
         // was previously saved with that branch collapsed.
-        if let focusID {
-            var pending: [(V2GrowthTreeLayout.Node, [String])] = [(root, [])]
-            while let (item, ancestors) = pending.popLast() {
-                if item.id == focusID { restoredExpanded.formUnion(ancestors + [item.id]); break }
-                pending.append(contentsOf: item.children.map { ($0, ancestors + [item.id]) })
+        // A cross-tree move selects the moved task without entering branch focus.
+        // A normal root switch clears selection and keeps its saved viewport.
+        let revealID = focusID ?? (selectedID == rootID ? nil : selectedID)
+        if let revealID, savedExpansion != nil {
+            var path: [String] = []
+            var pending: [(V2GrowthTreeLayout.Node, Int)] = [(root, 0)]
+            while let (item, depth) = pending.popLast() {
+                path.removeLast(path.count - depth)
+                path.append(item.id)
+                if item.id == revealID { restoredExpanded.formUnion(path); break }
+                for child in item.children { pending.append((child, depth + 1)) }
             }
         }
         expanded = restoredExpanded
         lastExpanded = restoredExpanded
+    }
 
-        let restoredLayout = V2GrowthTreeLayout.layout(root: root, expanded: restoredExpanded)
-        cachedLayout = restoredLayout
-        let saved = UserDefaults.standard.dictionary(forKey: viewportStorageKey(rootID))
+    private func restoreViewport(layout restoredLayout: V2GrowthTreeLayout.Result, viewport: CGSize) {
+        let saved = UserDefaults.standard.dictionary(forKey: viewportStorageKey(lastRootID))
         if let saved,
            let scale = saved["scale"] as? Double,
            let x = saved["x"] as? Double,
@@ -242,19 +260,10 @@ struct V2GrowthTreeCanvas: View {
             zoom = fitScale(for: restoredLayout, in: viewport)
             pan = .zero
         }
-        remember(restoredLayout)
-        if let focusID {
-            focus(focusID, layout: restoredLayout, fittedScale: fitScale(for: restoredLayout, in: viewport))
+        fitIfOutside(restoredLayout, viewport: viewport)
+        if let revealID = focusID ?? (selectedID == root.id ? nil : selectedID) {
+            focus(revealID, layout: restoredLayout, fittedScale: fitScale(for: restoredLayout, in: viewport))
         }
-        return savedViewportIsUsable(saved)
-    }
-
-    private func savedViewportIsUsable(_ saved: [String: Any]?) -> Bool {
-        guard let saved,
-              let scale = saved["scale"] as? Double,
-              let x = saved["x"] as? Double,
-              let y = saved["y"] as? Double else { return false }
-        return scale.isFinite && x.isFinite && y.isFinite
     }
 
     private func allNodeIDs(_ node: V2GrowthTreeLayout.Node) -> Set<String> {
@@ -266,7 +275,7 @@ struct V2GrowthTreeCanvas: View {
     private func saveCurrentRoot() {
         guard !lastRootID.isEmpty else { return }
         UserDefaults.standard.set(Array(lastExpanded).sorted(), forKey: expandedStorageKey(lastRootID))
-        saveViewport(for: lastRootID)
+        if cachedLayout != nil { saveViewport(for: lastRootID) }
     }
 
     private func saveViewport(for rootID: String) {
@@ -288,12 +297,12 @@ struct V2GrowthTreeCanvas: View {
     private func screenPoint(
         _ point: CGPoint,
         layout: V2GrowthTreeLayout.Result,
-        viewport: CGSize,
+        center: CGPoint,
         scale: CGFloat
     ) -> CGPoint {
         CGPoint(
-            x: viewport.width / 2 + pan.width + (point.x - CGFloat(layout.width) / 2) * scale,
-            y: viewport.height / 2 + pan.height + (point.y - CGFloat(layout.height) / 2) * scale
+            x: center.x + (point.x - CGFloat(layout.width) / 2) * scale,
+            y: center.y + (point.y - CGFloat(layout.height) / 2) * scale
         )
     }
 
@@ -302,65 +311,75 @@ struct V2GrowthTreeCanvas: View {
         viewport: CGSize,
         scale: CGFloat
     ) -> [V2GrowthTreeHitTarget] {
-        var candidates: [V2GrowthTreeHitTarget] = []
-
-        for entry in layout.entries {
-            let labelPoint = CGPoint(x: entry.labelX + entry.labelWidth / 2, y: entry.labelY + entry.labelHeight / 2)
-            candidates.append(V2GrowthTreeHitTarget(
-                id: "node.\(entry.id)", entry: entry, kind: .node,
-                point: labelPoint,
-                width: max(44, CGFloat(entry.labelWidth) * scale + 8),
-                height: max(44, CGFloat(entry.labelHeight) * scale + 8)
-            ))
-
-            if entry.node.children.isEmpty {
-                candidates.append(V2GrowthTreeHitTarget(
-                    id: "bud.\(entry.id)", entry: entry, kind: .bud,
-                    point: CGPoint(x: entry.x, y: entry.y), width: 44, height: 44
-                ))
-            } else {
-                candidates.append(V2GrowthTreeHitTarget(
-                    id: "fold.\(entry.id)", entry: entry, kind: .fold,
-                    point: CGPoint(x: entry.x, y: entry.y), width: 44, height: 44
-                ))
-            }
+        let bounds = CGRect(origin: .zero, size: viewport)
+        let center = CGPoint(x: viewport.width / 2 + pan.width, y: viewport.height / 2 + pan.height)
+        let selected = selectedID, focused = focusID
+        typealias Kind = V2GrowthTreeHitTarget.Kind
+        struct Candidate {
+            let index: Int
+            let kind: Kind
+            let id: String
+            let frame: CGRect
+            let point: CGPoint
         }
-
-        let ordered = candidates.sorted {
-            let lhs = hitPriority($0)
-            let rhs = hitPriority($1)
-            if lhs != rhs { return lhs < rhs }
-            return $0.id < $1.id
+        var candidates: [Int: [Candidate]] = [:]
+        func include(_ index: Int, _ kind: Kind, _ point: CGPoint, width: CGFloat, height: CGFloat) {
+            let screen = screenPoint(point, layout: layout, center: center, scale: scale)
+            guard screen.x + width / 2 > 0, screen.x - width / 2 < viewport.width,
+                  screen.y + height / 2 > 0, screen.y - height / 2 < viewport.height else { return }
+            let frame = CGRect(x: screen.x - width / 2, y: screen.y - height / 2, width: width, height: height)
+                .intersection(bounds)
+            guard !frame.isNull, frame.width >= 43.5, frame.height >= 43.5 else { return }
+            let entry = layout.entries[index]
+            let adjusted = CGPoint(x: point.x + (frame.midX - screen.x) / scale,
+                                   y: point.y + (frame.midY - screen.y) / scale)
+            let prefix = kind == .node ? "node." : kind == .bud ? "bud." : "fold."
+            let priority = hitPriority(entry, kind: kind, selected: selected, focused: focused)
+            candidates[priority, default: []].append(Candidate(index: index, kind: kind, id: prefix + entry.id,
+                                                               frame: frame, point: adjusted))
         }
-
+        // The smallest hit target extends 22 screen points on either side.
+        let left = layout.width / 2 - (center.x + 22) / scale
+        let top = layout.height / 2 - (center.y + 22) / scale
+        layout.forEachCandidate(x: left...(left + (viewport.width + 44) / scale),
+                                y: top...(top + (viewport.height + 44) / scale)) { i, entry in
+            include(i, .node, CGPoint(x: entry.labelX + entry.labelWidth / 2, y: entry.labelY + entry.labelHeight / 2),
+                    width: max(44, entry.labelWidth * scale + 8), height: max(44, entry.labelHeight * scale + 8))
+            include(i, entry.node.children.isEmpty ? .bud : .fold, CGPoint(x: entry.x, y: entry.y), width: 44, height: 44)
+        }
         var accepted: [V2GrowthTreeHitTarget] = []
-        var occupied: [CGRect] = []
-        for var target in ordered {
-            let point = screenPoint(target.point, layout: layout, viewport: viewport, scale: scale)
-            var frame = CGRect(
-                x: point.x - target.width / 2,
-                y: point.y - target.height / 2,
-                width: target.width,
-                height: target.height
-            )
-            frame = frame.intersection(CGRect(origin: .zero, size: viewport))
-            guard !frame.isNull, frame.width >= 43.5, frame.height >= 43.5 else { continue }
-            target.width = frame.width; target.height = frame.height
-            target.point.x += (frame.midX - point.x) / scale
-            target.point.y += (frame.midY - point.y) / scale
-            guard !occupied.contains(where: { $0.intersects(frame) }) else { continue }
-            occupied.append(frame)
-            accepted.append(target)
+        // A zoomed-out crown can have thousands of candidates. Compare only
+        // targets sharing a column, including both edges of wide labels.
+        var occupied: [Int: [CGRect]] = [:]
+        func columns(_ frame: CGRect) -> ClosedRange<Int> {
+            Int(frame.minX / 44)...Int(frame.maxX / 44)
+        }
+        func overlaps(_ frame: CGRect) -> Bool {
+            for column in columns(frame) {
+                for rect in occupied[column, default: []] where rect.intersects(frame) { return true }
+            }
+            return false
+        }
+        // Reject targets already covered by a higher priority before sorting ties by ID.
+        for priority in candidates.keys.sorted() {
+            var batch = candidates[priority, default: []].filter { !overlaps($0.frame) }
+            batch.sort { $0.id < $1.id }
+            for item in batch where !overlaps(item.frame) {
+                for column in columns(item.frame) { occupied[column, default: []].append(item.frame) }
+                accepted.append(.init(id: item.id, entry: layout.entries[item.index], kind: item.kind, point: item.point,
+                                      width: item.frame.width, height: item.frame.height))
+            }
         }
         return accepted
     }
 
-    private func hitPriority(_ target: V2GrowthTreeHitTarget) -> Int {
-        var value = target.entry.depth * 10
-        if target.entry.id == selectedID { value -= 1000 }
-        else if target.entry.id == focusID { value -= 800 }
-        else if target.entry.id == root.id { value -= 600 }
-        if target.kind == .fold { value -= 100 }
+    private func hitPriority(_ entry: V2GrowthTreeLayout.Entry, kind: V2GrowthTreeHitTarget.Kind,
+                             selected: String?, focused: String?) -> Int {
+        var value = entry.depth * 10
+        if entry.id == selected { value -= 1000 }
+        else if entry.id == focused { value -= 800 }
+        else if entry.id == root.id { value -= 600 }
+        if kind == .fold { value -= 100 }
         return value
     }
 
@@ -370,7 +389,8 @@ struct V2GrowthTreeCanvas: View {
             selectedID = target.entry.id
             switch target.kind {
             case .fold:
-                if expanded.contains(target.entry.id) { expanded.remove(target.entry.id) }
+                pendingFit = nil
+                if target.entry.isExpanded { expanded.remove(target.entry.id) }
                 else { expanded.insert(target.entry.id) }
             case .node, .bud:
                 onOpen(target.entry.id)
@@ -395,7 +415,7 @@ struct V2GrowthTreeCanvas: View {
     private func accessibilityLabel(for target: V2GrowthTreeHitTarget) -> String {
         switch target.kind {
         case .fold:
-            let state = expanded.contains(target.entry.id) ? "收起" : "展开"
+            let state = target.entry.isExpanded ? "收起" : "展开"
             let progress = V2GrowthTreeLayout.terminalProgress(target.entry.node)
             if progress.total == 0 { return "\(state) \(target.entry.node.title) 子分支；暂无可执行末级任务" }
             return "\(state) \(target.entry.node.title) 子分支；完成 \(progress.completed) 项，共 \(progress.total) 项末级任务"
@@ -407,6 +427,7 @@ struct V2GrowthTreeCanvas: View {
     private func zoomControls(layout: V2GrowthTreeLayout.Result, fittedScale: CGFloat) -> some View {
         HStack(spacing: 2) {
             Button {
+                pendingFit = nil
                 zoom = min(max((zoom > 0 ? zoom : fittedScale) / 1.2, 0.012), 3.2)
             } label: {
                 Image(systemName: "minus.magnifyingglass")
@@ -418,7 +439,7 @@ struct V2GrowthTreeCanvas: View {
 
             Button {
                 onFocus(root.id)
-                fit(layout: layout, fittedScale: fittedScale)
+                requestFit()
             } label: {
                 Image(systemName: "viewfinder")
                     .frame(width: 46, height: 44).contentShape(Rectangle())
@@ -427,6 +448,7 @@ struct V2GrowthTreeCanvas: View {
             .accessibilityIdentifier("growth.fit")
 
             Button {
+                pendingFit = nil
                 zoom = min(max((zoom > 0 ? zoom : fittedScale) * 1.2, 0.012), 3.2)
             } label: {
                 Image(systemName: "plus.magnifyingglass")
@@ -473,26 +495,78 @@ private struct V2GrowthTreeHitTarget: Identifiable {
 private struct V2GrowthTreeArtwork: View {
     var layout: V2GrowthTreeLayout.Result
     var selectedID: String?
-    var expanded: Set<String>
+    var region: CGRect
+    var scale: CGFloat
+
+    // Allocate the visible region at screen scale. A world-sized backing
+    // texture can exceed the GPU limit even if the view is scaled down later.
+    static func drawingBounds(
+        layout: V2GrowthTreeLayout.Result, viewport: CGSize, pan: CGSize, scale: CGFloat
+    ) -> CGRect {
+        let width = viewport.width / scale, height = viewport.height / scale
+        let x = (layout.width - width) / 2 - pan.width / scale
+        let y = (layout.height - height) / 2 - pan.height / scale
+        let step = max(64, pow(2, floor(log2(max(1, width, height))) - 2))
+        let left = floor(x / step) * step, top = floor(y / step) * step
+        // One extra step covers every offset inside this cell. Panning within
+        // it moves the cached drawing without invalidating its opposite edge.
+        let area = CGRect(x: left, y: top, width: width + step, height: height + step)
+        return area.intersection(CGRect(x: 0, y: 0, width: layout.width, height: layout.height))
+    }
+
+    var body: some View {
+        ZStack {
+            V2GrowthTreeDrawing(layout: layout, region: region, scale: scale)
+            if let selectedID, let entry = layout.entry(id: selectedID) {
+                Canvas { context, _ in
+                    context.scaleBy(x: scale, y: scale)
+                    context.translateBy(x: -region.minX, y: -region.minY)
+                    V2GrowthTreeDrawing.drawLabel(entry, selected: true, in: &context)
+                }
+            }
+        }
+    }
+}
+
+private struct V2GrowthTreeDrawing: View {
+    var layout: V2GrowthTreeLayout.Result
+    var region: CGRect
+    var scale: CGFloat
 
     var body: some View {
         Canvas { context, _ in
             guard let root = layout.entries.first(where: { $0.parentID == nil }) else { return }
+            context.scaleBy(x: scale, y: scale)
+            context.translateBy(x: -region.minX, y: -region.minY)
+            // Count labels, buds and selection rings extend beyond their anchors.
+            let bounds = region.insetBy(dx: -180, dy: -180)
             drawTrunk(root, in: &context)
 
-            let entriesByID = Dictionary(uniqueKeysWithValues: layout.entries.map { ($0.id, $0) })
-            for entry in layout.entries where entry.parentID != nil {
-                guard let parent = entriesByID[entry.parentID!] else { continue }
+            let check = context.resolve(Text("✓")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundColor(Color(red: 0.22, green: 0.53, blue: 0.37)))
+            let x = Double(bounds.minX)...Double(bounds.maxX)
+            let y = Double(bounds.minY)...Double(bounds.maxY)
+            layout.forEachCandidate(x: x, y: y) { _, entry in
+                guard let parentID = entry.parentID, let parent = layout.entry(id: parentID) else { return }
+                // Both curve controls are between the endpoints. Keep branches
+                // crossing the viewport even when both nodes are offscreen.
+                if max(parent.x, entry.x) < bounds.minX || min(parent.x, entry.x) > bounds.maxX
+                    || max(parent.y, entry.y) < bounds.minY || min(parent.y, entry.y) > bounds.maxY { return }
                 drawBranch(from: parent, to: entry, in: &context)
             }
 
-            for entry in layout.entries {
-                if entry.node.children.isEmpty {
-                    drawBud(at: CGPoint(x: entry.x, y: entry.y), entry: entry, in: &context)
-                } else {
-                    drawWaterFork(entry, in: &context)
+            layout.forEachCandidate(x: x, y: y) { _, entry in
+                let point = CGPoint(x: entry.x, y: entry.y)
+                if bounds.contains(point) {
+                    if entry.node.children.isEmpty {
+                        drawBud(at: point, entry: entry, in: &context)
+                    } else {
+                        drawWaterFork(entry, in: &context)
+                    }
                 }
-                drawLabel(entry, in: &context)
+                if !bounds.intersects(CGRect(x: entry.labelX, y: entry.labelY, width: entry.labelWidth, height: entry.labelHeight)) { return }
+                Self.drawLabel(entry, selected: false, in: &context, overview: scale < 0.08, check: check)
             }
         }
     }
@@ -570,7 +644,7 @@ private struct V2GrowthTreeArtwork: View {
         }
 
         context.stroke(Path(ellipseIn: circle), with: .color(Color(red: 0.44, green: 0.65, blue: 0.53)), lineWidth: 1.35)
-        let isExpanded = expanded.contains(entry.id)
+        let isExpanded = entry.isExpanded
         var sign = Path()
         sign.move(to: CGPoint(x: center.x - 3, y: center.y))
         sign.addLine(to: CGPoint(x: center.x + 3, y: center.y))
@@ -599,9 +673,44 @@ private struct V2GrowthTreeArtwork: View {
         context.stroke(bud, with: .color(tone.opacity(0.76)), lineWidth: 1)
     }
 
-    private func drawLabel(_ entry: V2GrowthTreeLayout.Entry, in context: inout GraphicsContext) {
+    // When the text is under two points tall, draw a single short run
+    // directly. Leave wrapping, emoji and complex scripts to SwiftUI.
+    private static let leafFont = overviewFont(size: 20)
+    private static let branchFont = overviewFont(size: 24)
+
+    private static func overviewFont(size: CGFloat) -> CTFont? {
+        guard let system = CTFontCreateUIFontForLanguage(.system, size, nil) else { return nil }
+        return CTFontCreateForString(system, "树" as CFString, CFRange(location: 0, length: 1))
+    }
+
+    private static func drawSmallTitle(_ title: String, in rect: CGRect, font: CTFont?, color: Color,
+                                       context: inout GraphicsContext) -> Bool {
+        let units = Array(title.utf16.prefix(17))
+        guard !units.isEmpty, units.count <= 16,
+              units.allSatisfy({ 32...126 ~= $0 || 0x4E00...0x9FFF ~= $0 }),
+              let fill = color.cgColor, let font else { return false }
+        var glyphs = Array(repeating: CGGlyph(), count: units.count)
+        guard CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count) else { return false }
+        var advances = Array(repeating: CGSize.zero, count: units.count)
+        let width = CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, units.count)
+        guard width <= rect.width else { return false }
+        var x = rect.minX
+        let points = advances.map { advance -> CGPoint in
+            defer { x += advance.width }
+            return CGPoint(x: x, y: 0)
+        }
+        context.withCGContext { cg in
+            cg.translateBy(x: 0, y: rect.minY + CTFontGetAscent(font))
+            cg.scaleBy(x: 1, y: -1)
+            cg.textMatrix = .identity
+            cg.setFillColor(fill)
+            CTFontDrawGlyphs(font, glyphs, points, glyphs.count, cg)
+        }
+        return true
+    }
+
+    static func drawLabel(_ entry: V2GrowthTreeLayout.Entry, selected isSelected: Bool, in context: inout GraphicsContext, overview: Bool = false, check: GraphicsContext.ResolvedText? = nil) {
         let rect = CGRect(x: entry.labelX, y: entry.labelY, width: entry.labelWidth, height: entry.labelHeight)
-        let isSelected = selectedID == entry.id
         if isSelected {
             let selection = Path(roundedRect: rect.insetBy(dx: -7, dy: -4), cornerRadius: 9)
             context.fill(selection, with: .color(Color(red: 0.88, green: 0.94, blue: 0.88)))
@@ -613,35 +722,42 @@ private struct V2GrowthTreeArtwork: View {
         let color = entry.node.completed
             ? Color(red: 0.39, green: 0.49, blue: 0.42)
             : Color(red: 0.14, green: 0.23, blue: 0.18)
-        let title = Text(entry.node.title)
-            .font(.system(size: size, weight: weight, design: entry.depth == 0 ? .serif : .rounded))
-            .foregroundColor(color)
-        context.draw(title, in: rect)
+        if !overview || entry.depth == 0 || !drawSmallTitle(
+            entry.node.title, in: rect, font: entry.node.children.isEmpty ? leafFont : branchFont,
+            color: color, context: &context
+        ) {
+            let title = Text(entry.node.title)
+                .font(.system(size: size, weight: weight, design: entry.depth == 0 ? .serif : .rounded))
+                .foregroundColor(color)
+            context.draw(title, in: rect)
+        }
 
         if entry.node.completed {
-            let check = Text("✓")
+            if isSelected { context.clip(to: Path(roundedRect: rect.insetBy(dx: -7, dy: -4), cornerRadius: 9)) }
+            let check = check ?? context.resolve(Text("✓")
                 .font(.system(size: 13, weight: .bold, design: .rounded))
-                .foregroundColor(Color(red: 0.22, green: 0.53, blue: 0.37))
+                .foregroundColor(Color(red: 0.22, green: 0.53, blue: 0.37)))
             context.draw(check, at: CGPoint(x: rect.maxX + 5, y: rect.midY), anchor: .leading)
         }
     }
 
+    private static let palette: [Color] = [
+        Color(red: 0.42, green: 0.61, blue: 0.48),
+        Color(red: 0.38, green: 0.58, blue: 0.67),
+        Color(red: 0.67, green: 0.51, blue: 0.72),
+        Color(red: 0.80, green: 0.57, blue: 0.39),
+        Color(red: 0.76, green: 0.47, blue: 0.53),
+        Color(red: 0.63, green: 0.60, blue: 0.34),
+        Color(red: 0.39, green: 0.62, blue: 0.60)
+    ]
+
     private func branchColor(for entry: V2GrowthTreeLayout.Entry) -> Color {
-        let palette: [Color] = [
-            Color(red: 0.42, green: 0.61, blue: 0.48),
-            Color(red: 0.38, green: 0.58, blue: 0.67),
-            Color(red: 0.67, green: 0.51, blue: 0.72),
-            Color(red: 0.80, green: 0.57, blue: 0.39),
-            Color(red: 0.76, green: 0.47, blue: 0.53),
-            Color(red: 0.63, green: 0.60, blue: 0.34),
-            Color(red: 0.39, green: 0.62, blue: 0.60)
-        ]
         let key = entry.node.colorKey
         var hash: UInt64 = 14_695_981_039_346_656_037
         for byte in key.utf8 {
             hash ^= UInt64(byte)
             hash &*= 1_099_511_628_211
         }
-        return palette[Int(hash % UInt64(palette.count))]
+        return Self.palette[Int(hash % UInt64(Self.palette.count))]
     }
 }

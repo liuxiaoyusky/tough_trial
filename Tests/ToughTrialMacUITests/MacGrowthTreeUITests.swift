@@ -126,7 +126,12 @@ final class MacGrowthTreeUITests: XCTestCase {
         let edit = app.textViews["growth.form.document"]
         XCTAssertTrue(edit.waitForExistence(timeout: 3))
         replaceDocument(edit, with: "Slow practice revised\nKeep both hands relaxed")
+        XCTAssertEqual(edit.value as? String, "Slow practice revised\nKeep both hands relaxed")
         app.buttons["growth.form.save"].click()
+        XCTAssertTrue(edit.waitForNonExistence(timeout: 3), app.debugDescription)
+        let saved = try savedTasks()
+        let revised = try XCTUnwrap(saved.first { $0["title"] as? String == "Slow practice revised" })
+        XCTAssertEqual(revised["note"] as? String, "Keep both hands relaxed")
         openNode(containing: "Slow practice revised")
         XCTAssertEqual(displayedText(app.staticTexts["growth.detail.title"]), "Slow practice revised")
 
@@ -177,25 +182,29 @@ final class MacGrowthTreeUITests: XCTestCase {
 
         let canvas = app.descendants(matching: .any)["growth.canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 3))
-        let node = nodeButton(containing: "Slow practice revised")
+        let node = app.buttons["growth.fold." + treeRootID]
+        XCTAssertTrue(node.waitForExistence(timeout: 3), app.debugDescription)
         let oldFrame = node.frame
-        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.40))
-        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -35, dy: 18)))
-        XCTAssertGreaterThan(abs(node.frame.minX - oldFrame.minX), 5, "Dragging empty canvas space should pan the tree")
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.15))
+        start.click(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: -70, dy: 18)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertEqual(node.frame.midX, oldFrame.midX - 70, accuracy: 4, "Dragging empty canvas space should pan the tree")
+        XCTAssertEqual(node.frame.midY, oldFrame.midY + 18, accuracy: 4)
 
         let groupID = taskID(from: targetGroup.identifier)
         let fold = app.buttons["growth.fold.\(groupID)"]
         XCTAssertTrue(fold.waitForExistence(timeout: 3), app.debugDescription)
         fold.click()
-        XCTAssertFalse(nodeButton(containing: "Slow practice revised").exists, "Folding the destination branch must hide its child nodes")
+        XCTAssertFalse(anyTreeTarget(containing: "Slow practice revised").exists, "Folding the destination branch must hide its child nodes")
+    }
+
+    private func savedTasks() throws -> [[String: Any]] {
+        let url = URL(fileURLWithPath: dataPath).appendingPathComponent("v2-snapshot.json")
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        return try XCTUnwrap(saved["tasks"] as? [[String: Any]])
     }
 
     func testLayeredDestinationBrowseCancelNewTreeAndUndo() throws {
-        func savedTasks() throws -> [[String: Any]] {
-            let url = URL(fileURLWithPath: dataPath).appendingPathComponent("v2-snapshot.json")
-            let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-            return try XCTUnwrap(saved["tasks"] as? [[String: Any]])
-        }
         createExampleTree()
         let rootID = taskID(from: anyTreeTarget(containing: "弹会《爱乐之城》").identifier)
         let groupID = taskID(from: anyTreeTarget(containing: "读谱与初弹").identifier)
@@ -256,7 +265,9 @@ final class MacGrowthTreeUITests: XCTestCase {
         if node.waitForExistence(timeout: 2) { node.click() }
         else {
             app.descendants(matching: .any)["growth.nodeNavigator"].click()
-            app.menuItems[title].click()
+            let option = app.menuItems[title]
+            XCTAssertTrue(option.waitForExistence(timeout: 3), app.debugDescription)
+            option.click()
         }
         XCTAssertTrue(app.staticTexts["growth.detail.title"].waitForExistence(timeout: 5), app.debugDescription)
     }

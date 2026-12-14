@@ -14,6 +14,91 @@ final class V2ActivityClassificationModelTests: XCTestCase {
         }
         XCTFail("Classification queue did not finish")
     }
+
+    func testResumeSkipsObsoleteQueueInOnePassAndPreservesOutstandingWork() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("queue.json")
+        let engine = V2Engine(snapshot: .empty)
+        let first = try engine.createTask(title: "原有任务")
+        let manual = try engine.createTask(title: "人工确认")
+        let second = try engine.createTask(title: "等待分类")
+        let added = try engine.createTask(title: "后来新增")
+        let userTag = engine.snapshot.activityTags[0].id
+        _ = try engine.setTaskActivityTag(taskID: manual.id, tagID: userTag)
+        let obsolete = (0..<10_000).map { "missing-\($0)" }
+        let queued = obsolete + [second.id, manual.id, first.id, second.id]
+        try JSONSerialization.data(withJSONObject: ["automaticIDs": queued, "history": []]).write(to: file)
+        var requests = 0
+        let model = V2ActivityClassificationModel(engine: engine, fileURL: file, client: {
+            requests += 1
+            throw V2AIProviderSettingsError.invalidValue("未连接")
+        }, onChange: {})
+        XCTAssertEqual(model.automaticPendingCount, 3)
+        model.resumeAutomatic()
+        try await waitForFinish(model)
+        XCTAssertEqual(requests, 1)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(saved["automaticIDs"] as? [String], [second.id, first.id, added.id])
+        let restored = self.model(engine, client: ActivityTagFake(tagID: V2ActivityTag.health.id), file: file)
+        restored.resumeAutomatic()
+        try await waitForFinish(restored)
+        XCTAssertEqual(restored.automaticPendingCount, 0)
+        XCTAssertEqual(engine.task(id: manual.id)?.activityTag?.tagID, userTag)
+        for id in [first.id, second.id, added.id] {
+            XCTAssertEqual(engine.task(id: id)?.activityTag?.tagID, V2ActivityTag.health.id)
+        }
+    }
+
+    func testEmptyReconciledQueueDoesNotReloadObsoleteIDsOrDiscardHistory() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("queue.json")
+        let history = V2ActivityClassificationModel.Batch(ids: ["removed"])
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode([history]))
+        try JSONSerialization.data(withJSONObject: ["automaticIDs": ["removed"], "history": encoded]).write(to: file)
+        for _ in 0..<2 {
+            let engine = V2Engine(snapshot: .empty)
+            let model = self.model(engine, client: ActivityTagFake(tagID: V2ActivityTag.health.id), file: file)
+            model.resumeAutomatic()
+            XCTAssertFalse(model.isRunning)
+            XCTAssertEqual(model.automaticPendingCount, 0)
+            XCTAssertEqual(model.history.map(\.id), [history.id])
+            let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            XCTAssertEqual(saved["automaticIDs"] as? [String], [])
+        }
+    }
+
+    func testRemovedTaskDuringAutomaticClassificationDoesNotConsumeNextTask() async throws {
+        let engine = V2Engine(snapshot: .empty)
+        let receipt = try engine.applyScheduleProposal(.init(summary: "新增", operations: [
+            .init(kind: .createTask, title: "临时", note: "")
+        ]), requestID: "temporary")
+        let removedID = try XCTUnwrap(engine.snapshot.tasks.first?.id)
+        let keep = try engine.createTask(title: "保留")
+        let client = PausedFirstClassification()
+        let queue = V2ActivityClassificationModel(engine: engine, fileURL: nil, client: { client }, onChange: {})
+        queue.resumeAutomatic()
+        for _ in 0..<300 {
+            if await client.isWaiting { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let firstRequest = await client.requests
+        XCTAssertEqual(firstRequest, [removedID])
+        try engine.undoScheduleReceipt(id: receipt.id)
+        queue.observeNewTasks()
+        XCTAssertEqual(queue.automaticPendingCount, 1)
+        await client.release()
+        try await waitForFinish(queue)
+        let requests = await client.requests
+        XCTAssertEqual(requests, [removedID, keep.id])
+        XCTAssertEqual(queue.automaticPendingCount, 0)
+        XCTAssertEqual(engine.snapshot.tasks.map(\.id), [keep.id])
+        XCTAssertEqual(engine.task(id: keep.id)?.activityTag?.tagID, V2ActivityTag.health.id)
+    }
+
     func testExistingUnclassifiedTasksResumeAfterConfigurationRecovers() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -97,6 +182,23 @@ final class V2ActivityClassificationModelTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(engine.snapshot.tasks.first?.activityTag?.tagID, manual.id)
         XCTAssertFalse(model.isRunning)
+    }
+}
+
+private actor PausedFirstClassification: V2ActivityTagClient {
+    private var gate: CheckedContinuation<Void, Never>?
+    private(set) var requests: [String] = []
+    var isWaiting: Bool { gate != nil }
+
+    func classify(_ request: V2ActivityTagRequest) async throws -> V2ActivityTagOutcome {
+        requests.append(request.task.id)
+        if requests.count == 1 { await withCheckedContinuation { gate = $0 } }
+        return .tagged(tagID: V2ActivityTag.health.id)
+    }
+
+    func release() {
+        gate?.resume()
+        gate = nil
     }
 }
 

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import ToughTrialV2Core
@@ -18,10 +19,16 @@ final class V2AppStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var dailyRulesError: String?
     private var projectedRevision: UInt64?
+    private(set) var taskPresentationRevision: UInt64 = 0
+    private(set) var dailyPresentationTasks: [V2Task] = []
+    private(set) var dailyPresentationStartedTaskIDs = Set<String>()
+    private(set) var presentationTotals: [String: TimeInterval] = [:]
+    var taskRowIndex: V2TaskRowIndex?
     private var clockRevision: UInt64?
     private var clockDay = Date.distantPast..<Date.distantPast
     var dailyGenerationRules: [V2RecurringRule]?
     var dailyGenerationDays: [String] = []
+    var dailyGenerationPlans: [V2PlanItem] = []
     var dailyGenerationPlanIDs = Set<String>()
     var isEnsuringDailyPlans = false
     #if DEBUG
@@ -58,14 +65,24 @@ final class V2AppStore: ObservableObject {
     @Published private(set) var aiModelCatalog = V2AIModelCatalogState()
     @Published private(set) var memoryRecords: [V2UserMemoryRecord] = []
     @Published private(set) var memoryIssueMessage: String?
-    @Published private(set) var dreamingCandidates: [V2DreamingCandidate] = []
+    private var dreamingDate = Date()
+    private var cachedDreamingCandidates: [V2DreamingCandidate]?
+    var dreamingCandidates: [V2DreamingCandidate] {
+        if let cachedDreamingCandidates { return cachedDreamingCandidates }
+        let candidates = V2DreamingEngine.candidates(
+            snapshot: engine.snapshot, memoryRecords: memoryEngine.activeRecords(at: dreamingDate),
+            now: dreamingDate, calendar: calendar
+        )
+        cachedDreamingCandidates = candidates
+        return candidates
+    }
     @Published var explorationSnapshot = V2ExplorationSnapshot.empty
     @Published var explorationIssueMessage: String?
     var explorationJSONStore: V2ExplorationJSONStore?
 
     lazy var activityClassifier = V2ActivityClassificationModel(
         engine: engine,
-        fileURL: transcriptionDirectory.deletingLastPathComponent().appendingPathComponent("activity-tag-batch.json"),
+        fileURL: canWrite ? activityTagQueueURL : nil,
         client: { [weak self] in
             guard V2ReleaseScope.allows(moduleID: "core.assistant"), let self, self.aiProviderSettings.isEnabled else {
                 throw V2AIProviderSettingsError.invalidValue("请先在设置中连接 AI 服务")
@@ -75,6 +92,7 @@ final class V2AppStore: ObservableObject {
 
     let engine: V2Engine
     let transcriptionDirectory: URL
+    private let activityTagQueueURL: URL?
     private var planningClient: any V2PlanningClient
     private let aiModelCatalogClient: any V2AIModelCatalogClient
     let memoryEngine: V2MemoryEngine
@@ -84,6 +102,8 @@ final class V2AppStore: ObservableObject {
     var captureSyncEpoch = 0
     var isStoppingServices = false
     var isDrainingModuleOutbox = false
+    // Only the plugin page subscribes. A retry must not invalidate every task view.
+    let outboxCount = CurrentValueSubject<Int, Never>(0)
     var moduleSceneActive = true
     lazy var alarmService: V2AlarmService = {
         #if DEBUG
@@ -110,8 +130,21 @@ final class V2AppStore: ObservableObject {
     private var activePlanningConversationID = UUID().uuidString
     private var recallStopGuardID: UUID?
 
+    static func openWorkspace(at fileURL: URL? = nil) async -> V2AppStore? {
+        let opened: Result<V2Engine, Error>
+        do {
+            let store = try V2JSONSnapshotStore(fileURL: fileURL ?? V2JSONSnapshotStore.defaultFileURL())
+            opened = .success(try await V2Engine.open(from: store))
+        } catch {
+            opened = .failure(error)
+        }
+        guard !Task.isCancelled else { return nil }
+        return V2AppStore(openedSnapshot: opened)
+    }
+
     init(
         engine injectedEngine: V2Engine? = nil,
+        openedSnapshot: Result<V2Engine, Error>? = nil,
         planningClient injectedPlanningClient: (any V2PlanningClient)? = nil,
         aiModelCatalogClient injectedAIModelCatalogClient: (any V2AIModelCatalogClient)? = nil,
         memoryEngine injectedMemoryEngine: V2MemoryEngine? = nil,
@@ -160,6 +193,14 @@ final class V2AppStore: ObservableObject {
             self.explorationIssueMessage = "探索问题无法读取，原文件已保留。修复前不会覆盖。"
         }
         self.transcriptionDirectory = transcriptionDirectory ?? V2TranscriptionStore.defaultDirectory
+        // In-memory test stores have no shared workspace. The parent of the
+        // test transcription folder may be the system temporary directory.
+        if transcriptionDirectory == nil && (isUITestMode || (injectedEngine != nil && memoryStoreURL == nil)) {
+            self.activityTagQueueURL = nil
+        } else {
+            self.activityTagQueueURL = self.transcriptionDirectory.deletingLastPathComponent()
+                .appendingPathComponent("activity-tag-batch.json")
+        }
         self.notificationService = notificationService ?? V2NotificationService()
         self.calendar = calendar
         self.allowsPlanningWithoutSavedAIService =
@@ -202,15 +243,15 @@ final class V2AppStore: ObservableObject {
             self.canWrite = true
             self.startupErrorMessage = nil
             self.errorMessage = nil
-        } else if isEmptyUITestMode {
+        } else if isEmptyUITestMode && openedSnapshot == nil {
             self.engine = V2Engine()
             self.canWrite = true
             self.startupErrorMessage = nil
             self.errorMessage = nil
         } else {
             do {
-                let url = try V2JSONSnapshotStore.defaultFileURL()
-                self.engine = try V2Engine.load(from: V2JSONSnapshotStore(fileURL: url))
+                self.engine = try openedSnapshot?.get() ?? V2Engine.load(
+                    from: V2JSONSnapshotStore(fileURL: V2JSONSnapshotStore.defaultFileURL()))
                 self.canWrite = true
                 self.startupErrorMessage = nil
                 self.errorMessage = nil
@@ -1080,15 +1121,16 @@ final class V2AppStore: ObservableObject {
     }
 
     func updateClock(at date: Date) {
+        refreshOutboxCount()
         let now = dailyRulesNow(date)
         expireScheduleHighlights(at: now)
         let dayChanged = !clockDay.contains(now)
-        guard dayChanged || clockRevision != engine.revision else { return }
+        guard dayChanged || clockRevision != engine.workspaceRevision else { return }
         ensureDailyPlansIfNeeded(at: now)
-        if (dayChanged && clockRevision != nil) || projectedRevision != engine.revision {
+        if (dayChanged && clockRevision != nil) || projectedRevision != engine.workspaceRevision {
             refreshProjection(at: now)
         }
-        clockRevision = engine.revision
+        clockRevision = engine.workspaceRevision
         // The device and a daily rule can cross midnight at different times.
         let calendars = [calendar] + engine.snapshot.recurringRules.map(\.calendar)
         let days = calendars.compactMap { $0.dateInterval(of: .day, for: now) }
@@ -1096,7 +1138,8 @@ final class V2AppStore: ObservableObject {
     }
 
     func refreshCommittedChanges() {
-        if projectedRevision != engine.revision { refreshProjection(at: Date()) }
+        refreshOutboxCount()
+        if projectedRevision != engine.workspaceRevision { refreshProjection(at: Date()) }
     }
 
     func dismissError() {
@@ -1124,19 +1167,15 @@ final class V2AppStore: ObservableObject {
 
     func todayRunningSession(for item: V2TimelineItem) -> V2ActiveSession? {
         todayRunningSessions.first { session in
-            if dailyPlan(for: item) != nil { return session.planItemID == item.planItemID }
-            if let planID = item.planItemID, session.planItemID == planID { return true }
+            if let planID = item.planItemID, session.planItemID == planID { return session.taskID == item.taskID }
+            if item.dailyOccurrence != nil { return false }
             if let taskID = item.taskID { return session.taskID == taskID }
             return item.id.hasPrefix("execution-session-\(session.id)-")
         }
     }
 
     func lifetimeSeconds(for session: V2ActiveSession, at date: Date = Date()) -> Int {
-        let segments = engine.snapshot.executionSegments.filter {
-            if let taskID = session.taskID { return $0.taskID == taskID }
-            return $0.logicalSessionID == session.id
-        }
-        return Int(segments.reduce(0) { $0 + $1.duration(through: date) })
+        Int(engine.lifetimeDuration(taskID: session.taskID, sessionID: session.id, through: date))
     }
 
     /// Today pause closes the time segment; continuing creates a fresh one.
@@ -1145,6 +1184,36 @@ final class V2AppStore: ObservableObject {
     }
 
     func completeTodaySession(_ session: V2ActiveSession, at date: Date = Date()) {
+        guard let running = engine.snapshot.executionSegments.last(where: {
+            $0.endAt == nil && $0.logicalSessionID == session.id
+        }), running.taskID == session.taskID, running.createdFromPlanItemID == session.planItemID else {
+            errorMessage = "计时已变化，请重新选择。"
+            return
+        }
+        // A running session can outlive its rule's local day. Finish its own
+        // occurrence, even when the timeline only shows the next one.
+        if let id = session.planItemID {
+            do {
+                let plan = try engine.planItemForAction(id: id)
+                guard plan.taskID == session.taskID, plan.status != .canceled else {
+                    throw V2EngineError.planExecutionMismatch(id)
+                }
+                if plan.dailyOccurrence != nil {
+                    if setDailyPlanStatus(plan, status: .completed, at: date) != nil { clearTodaySelection() }
+                    return
+                }
+            } catch V2EngineError.invalidScheduleOperation(let message) {
+                errorMessage = message
+                return
+            } catch {
+                errorMessage = "计划已变化，请重新选择。"
+                return
+            }
+        }
+        if let taskID = session.taskID, engine.snapshot.recurringRules.contains(where: { $0.taskID == taskID }) {
+            errorMessage = "无法确认这次计时对应的每日计划，请先结束计时。"
+            return
+        }
         if let item = state.timelineItems.first(where: {
             if let taskID = session.taskID { return $0.taskID == taskID }
             return session.planItemID != nil && $0.planItemID == session.planItemID
@@ -1171,7 +1240,7 @@ final class V2AppStore: ObservableObject {
             state.selectedTaskID = session.taskID
             state.selectedTimelineItemID = state.timelineItems.first {
                 if let planItemID = session.planItemID {
-                    return $0.planItemID == planItemID
+                    return $0.planItemID == planItemID && $0.taskID == session.taskID
                 }
                 return $0.taskID == session.taskID
             }?.id
@@ -1230,7 +1299,7 @@ final class V2AppStore: ObservableObject {
         at date: Date = Date()
     ) {
         let date = dailyRulesNow(date)
-        guard item.kind == .task else { return }
+        guard item.kind == .task, validateTodayPlan(item) else { return }
         if let paused = state.activeSessions.first(where: { session in
             if dailyPlan(for: item) != nil { return session.status == .paused && session.planItemID == item.planItemID }
             return session.status == .paused && (item.taskID != nil ? session.taskID == item.taskID : session.planItemID == item.planItemID && item.planItemID != nil)
@@ -1290,9 +1359,9 @@ final class V2AppStore: ObservableObject {
     }
 
     func completeTodayItem(_ item: V2TimelineItem, at date: Date = Date()) {
-        guard item.kind == .task else { return }
+        guard item.kind == .task, validateTodayPlan(item) else { return }
         if let plan = dailyPlan(for: item) {
-            if setDailyPlanStatus(plan.id, status: .completed, at: date) != nil { clearTodaySelection() }
+            if setDailyPlanStatus(plan, status: .completed, at: date) != nil { clearTodaySelection() }
             return
         }
         if let taskID = item.taskID {
@@ -1335,9 +1404,9 @@ final class V2AppStore: ObservableObject {
     }
 
     func restoreTodayItem(_ item: V2TimelineItem, at date: Date = Date()) {
-        guard item.kind == .task else { return }
+        guard item.kind == .task, validateTodayPlan(item) else { return }
         if let plan = dailyPlan(for: item) {
-            _ = setDailyPlanStatus(plan.id, status: .planned, at: date)
+            _ = setDailyPlanStatus(plan, status: .planned, at: date)
             return
         }
         _ = mutate(at: date) {
@@ -1438,11 +1507,13 @@ final class V2AppStore: ObservableObject {
     }
 
     func refreshProjection(at date: Date, selecting item: V2TimelineItem? = nil) {
+        refreshOutboxCount()
         let now = dailyRulesNow(date)
-        projectedRevision = engine.revision
+        projectedRevision = engine.workspaceRevision
         refreshExplorationSnapshot()
         expireScheduleHighlights(at: now)
-        let today = engine.todaySnapshot(date: now, now: now, calendar: calendar)
+        let presentation = engine.todayPresentation(date: now, now: now, calendar: calendar)
+        let today = presentation.snapshot
         pendingPlanDrafts = engine.snapshot.planDrafts
             .filter { $0.status == .draft }
             .sorted { $0.updatedAt > $1.updatedAt }
@@ -1451,29 +1522,28 @@ final class V2AppStore: ObservableObject {
             next.selectedTaskID = item.taskID
             next.selectedTimelineItemID = item.id
         }
-        let dayStart = calendar.startOfDay(for: now)
-        var totals: [String: TimeInterval] = [:]
-        var todayTotals: [String: TimeInterval] = [:]
-        for segment in engine.snapshot.executionSegments {
-            guard let id = segment.taskID else { continue }
-            totals[id, default: 0] += segment.duration(through: now)
-            let end = min(segment.endAt ?? now, now)
-            if end > dayStart {
-                todayTotals[id, default: 0] += max(0, end.timeIntervalSince(max(segment.startAt, dayStart)))
-            }
-        }
-        next.tasks = projectedTasks(through: now, totals: totals)
-        let plans = Dictionary(uniqueKeysWithValues: engine.snapshot.planItems.map { ($0.id, $0) })
-        let taskTitles = Dictionary(uniqueKeysWithValues: engine.snapshot.tasks.map { ($0.id, $0.title) })
+        let totals = presentation.totals
+        let todayTotals = presentation.todayTotals
+        presentationTotals = totals
+        dailyPresentationTasks = engine.dailyTaskPresentation(at: now)
+        taskPresentationRevision &+= 1
+        dailyPresentationStartedTaskIDs = Set(totals.keys).subtracting(engine.snapshot.recurringRules.map(\.taskID))
+        taskRowIndex = nil
+        next.setTaskProjections(tasks: { [dailyPresentationTasks, contexts = engine.snapshot.taskContexts] in
+            Self.projectedTasks(dailyPresentationTasks, contexts: contexts, totals: totals)
+        }, scheduledTasks: { [tasks = engine.snapshot.tasks, plans = engine.snapshot.planItems, calendar] in
+            Self.projectedSchedule(tasks: tasks, plans: plans, calendar: calendar)
+        })
         next.timelineItems = today.items.map { item in
-            let plan = item.planItemID.flatMap { plans[$0] }
+            let plan = item.planItemID.flatMap { presentation.plans[item.kind == .task ? item.id : $0] }
             return V2TimelineItem(
                 id: item.id,
                 kind: item.kind == .task ? .task : .executionRecord,
                 planItemID: item.planItemID,
+                dailyOccurrence: plan?.dailyOccurrence,
                 timeLabel: item.plannedAt.map(Self.shortTime) ?? "今天",
                 title: item.kind == .task && plan?.dailyOccurrence == nil
-                    ? (item.taskID.flatMap { taskTitles[$0] } ?? item.title) : item.title,
+                    ? (item.taskID.flatMap { presentation.tasks[$0]?.title } ?? item.title) : item.title,
                 detail: item.taskID.map { taskID in
                     let timing = "累计 \(Self.durationText(totals[taskID, default: 0])) · 今日 \(Self.durationText(todayTotals[taskID, default: 0]))"
                     if let occurrence = plan?.dailyOccurrence {
@@ -1485,7 +1555,6 @@ final class V2AppStore: ObservableObject {
                 isDone: item.isDone
             )
         }
-        next.scheduledTasks = projectedSchedule()
 
         var sessions = today.sessions.map { session in
             let currentSeconds = max(0, Int(session.currentDuration.rounded(.down)))
@@ -1514,10 +1583,10 @@ final class V2AppStore: ObservableObject {
         }
         // Conflicting legacy/offline timers are presented for explicit reconciliation,
         // never as several normally running hero cards.
-        next.activeSessions = engine.openExecutionSegments().count > 1 ? [] : sessions
+        next.activeSessions = presentation.openCount > 1 ? [] : sessions
 
         if let selectedTaskID = next.selectedTaskID,
-           !next.flattenTasks().contains(where: { $0.id == selectedTaskID }) {
+           !dailyPresentationTasks.contains(where: { $0.id == selectedTaskID && $0.status != .archived }) {
             next.selectedTaskID = nil
         }
         if let selectedTimelineItemID = next.selectedTimelineItemID,
@@ -1607,28 +1676,57 @@ final class V2AppStore: ObservableObject {
         )
     }
 
-    private func projectedTasks(through now: Date, totals: [String: TimeInterval]) -> [V2TaskNode] {
-        let tasks = engine.snapshot.dailyTaskPresentation(at: now).filter { $0.status != .archived }
-        let contextByID = Dictionary(uniqueKeysWithValues: engine.snapshot.taskContexts.map { ($0.id, $0) })
-        let ids = Set(tasks.map(\.id))
-        let byParent = Dictionary(grouping: tasks, by: \.parentID)
-        let roots = tasks.filter { task in
-            guard let parentID = task.parentID else { return true }
-            return !ids.contains(parentID)
-        }
+    // A detail sheet only needs one task and its ancestors. The full tree can stay lazy.
+    func displayTask(id: String) -> V2Task? {
+        guard let task = engine.task(id: id), task.status != .archived else { return nil }
+        guard engine.snapshot.recurringRules.contains(where: { $0.taskID == id }) else { return task }
+        return dailyPresentationTasks.first { $0.id == id }
+    }
 
-        func node(_ task: V2Task, visited: Set<String>) -> V2TaskNode {
-            let context = task.contextID.flatMap { contextByID[$0] }
-            let children: [V2TaskNode]
-            if visited.contains(task.id) {
-                children = []
-            } else {
-                let nextVisited = visited.union([task.id])
-                children = (byParent[task.id] ?? [])
-                    .sorted { $0.createdAt < $1.createdAt }
-                    .map { node($0, visited: nextVisited) }
+    func ancestorTitles(of id: String) -> [String]? {
+        guard !engine.duplicateTaskIDs.contains(id), let task = displayTask(id: id) else { return nil }
+        var seen: Set<String> = [id]
+        var titles: [String] = []
+        var next = task.parentID
+        while let parent = next, let ancestor = displayTask(id: parent) {
+            guard seen.insert(parent).inserted else { return nil }
+            titles.append(ancestor.title)
+            next = ancestor.parentID
+        }
+        return titles.reversed()
+    }
+
+    nonisolated private static func projectedTasks(_ tasks: [V2Task], contexts: [V2TaskContext],
+                                                   totals: [String: TimeInterval]) -> [V2TaskNode] {
+        let contextByID = Dictionary(contexts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ids = Set<String>()
+        var byParent: [String: [Int]] = [:]
+        for index in tasks.indices where tasks[index].status != .archived {
+            ids.insert(tasks[index].id)
+            if let parent = tasks[index].parentID { byParent[parent, default: []].append(index) }
+        }
+        let roots = tasks.indices.filter { index in
+            tasks[index].status != .archived && !(tasks[index].parentID.map(ids.contains) ?? false)
+        }
+        func earlier(_ lhs: Int, _ rhs: Int) -> Bool { tasks[lhs].createdAt < tasks[rhs].createdAt }
+        var path = Set<String>()
+
+        var pending: [(Int, Int?)] = roots.sorted(by: earlier).reversed().map { ($0, nil) }
+        var built: [V2TaskNode] = []
+        while let (index, count) = pending.popLast() {
+            let task = tasks[index]
+            if count == nil, let indices = byParent[task.id], path.insert(task.id).inserted {
+                pending.append((index, indices.count))
+                for child in indices.sorted(by: earlier).reversed() { pending.append((child, nil)) }
+                continue
             }
-            return V2TaskNode(
+            let context = task.contextID.flatMap { contextByID[$0] }
+            let children = Array(built.suffix(count ?? 0))
+            if let count {
+                built.removeLast(count)
+                path.remove(task.id)
+            }
+            built.append(V2TaskNode(
                 id: task.id,
                 title: task.title,
                 subtitle: task.note,
@@ -1637,17 +1735,14 @@ final class V2AppStore: ObservableObject {
                 status: Self.prototypeStatus(task.status),
                 spentMinutes: Int(totals[task.id, default: 0] / 60),
                 children: children
-            )
+            ))
         }
-
-        return roots
-            .sorted { $0.createdAt < $1.createdAt }
-            .map { node($0, visited: []) }
+        return built
     }
 
-    private func projectedSchedule() -> [V2ScheduledTask] {
-        let taskByID = Dictionary(uniqueKeysWithValues: engine.snapshot.tasks.map { ($0.id, $0) })
-        return engine.snapshot.planItems.compactMap { item in
+    nonisolated private static func projectedSchedule(tasks: [V2Task], plans: [V2PlanItem], calendar: Calendar) -> [V2ScheduledTask] {
+        let taskByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return plans.compactMap { item in
             guard item.status != .canceled else { return nil }
             let task = item.taskID.flatMap { taskByID[$0] }
             let placement: V2SchedulePlacement
@@ -1865,15 +1960,11 @@ final class V2AppStore: ObservableObject {
     }
 
     private func refreshDreaming(at date: Date) {
-        dreamingCandidates = V2DreamingEngine.candidates(
-            snapshot: engine.snapshot,
-            memoryRecords: memoryEngine.activeRecords(at: date),
-            now: date,
-            calendar: calendar
-        )
+        dreamingDate = date
+        cachedDreamingCandidates = nil
     }
 
-    private static func prototypeStatus(_ status: V2Task.Status) -> V2TaskNode.Status {
+    nonisolated private static func prototypeStatus(_ status: V2Task.Status) -> V2TaskNode.Status {
         switch status {
         case .notStarted, .archived:
             .planned

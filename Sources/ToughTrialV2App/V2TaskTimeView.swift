@@ -145,17 +145,16 @@ struct V2TimeLensView: View {
     private var calendarSurface: some View {
         switch scale {
         case .year:
-            V2YearScheduleView(anchor: anchor, scheduledTasks: scheduledTasks)
+            V2YearScheduleView(anchor: anchor, window: V2ScheduleWindow(scheduledTasks))
         case .month:
-            V2MonthScheduleView(
-                anchor: anchor,
-                scheduledTasks: scheduledTasks,
-                onSelect: select
-            )
+            let dates = V2TaskCalendar.monthGridDates(containing: anchor)
+            V2MonthScheduleView(anchor: anchor, dates: dates,
+                                window: V2ScheduleWindow(scheduledTasks, dates: dates), onSelect: select)
         case .week, .threeDay, .day:
+            let dates = visibleDates
             V2ScheduleGridView(
-                dates: visibleDates,
-                scheduledTasks: scheduledTasks,
+                dates: dates,
+                window: V2ScheduleWindow(scheduledTasks, dates: dates),
                 activeTaskIDs: activeTaskIDs,
                 onSelect: select
             )
@@ -234,7 +233,8 @@ struct V2TimeLensView: View {
 
 private struct V2MonthScheduleView: View {
     let anchor: Date
-    let scheduledTasks: [V2ScheduledTask]
+    let dates: [Date]
+    let window: V2ScheduleWindow
     let onSelect: (V2ScheduledTask) -> Void
 
     private let weekdayLabels = ["一", "二", "三", "四", "五", "六", "日"]
@@ -260,11 +260,11 @@ private struct V2MonthScheduleView: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVGrid(columns: columns, spacing: 0) {
-                    ForEach(V2TaskCalendar.monthGridDates(containing: anchor), id: \.self) { date in
+                    ForEach(dates, id: \.self) { date in
                         V2MonthDayCell(
                             date: date,
                             isInMonth: V2TaskCalendar.isSameMonth(date, anchor),
-                            tasks: V2TaskCalendar.tasks(on: date, from: scheduledTasks),
+                            tasks: window.tasks(on: date),
                             onSelect: onSelect
                         )
                     }
@@ -347,7 +347,7 @@ private struct V2MonthDayCell: View {
 
 private struct V2YearScheduleView: View {
     let anchor: Date
-    let scheduledTasks: [V2ScheduledTask]
+    let window: V2ScheduleWindow
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
 
@@ -358,7 +358,7 @@ private struct V2YearScheduleView: View {
                     let month = V2TaskCalendar.month(monthOffset + 1, inYearOf: anchor)
                     V2MiniMonthView(
                         month: month,
-                        scheduledTasks: scheduledTasks
+                        window: window
                     )
                 }
             }
@@ -370,7 +370,7 @@ private struct V2YearScheduleView: View {
 
 private struct V2MiniMonthView: View {
     let month: Date
-    let scheduledTasks: [V2ScheduledTask]
+    let window: V2ScheduleWindow
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 1), count: 7)
 
@@ -383,7 +383,7 @@ private struct V2MiniMonthView: View {
             LazyVGrid(columns: columns, spacing: 3) {
                 ForEach(V2TaskCalendar.monthGridDates(containing: month), id: \.self) { date in
                     let isInMonth = V2TaskCalendar.isSameMonth(date, month)
-                    let tasks = V2TaskCalendar.tasks(on: date, from: scheduledTasks)
+                    let tasks = window.tasks(on: date)
                     Text(isInMonth ? "\(V2TaskCalendar.component(.day, from: date))" : "")
                         .font(.system(size: 6.5, weight: .medium))
                         .foregroundStyle(V2TaskCalendar.isToday(date) ? V2Theme.ColorRole.onPrimary : V2Theme.ColorRole.textTertiary)
@@ -410,7 +410,7 @@ private struct V2MiniMonthView: View {
 
 private struct V2ScheduleGridView: View {
     let dates: [Date]
-    let scheduledTasks: [V2ScheduledTask]
+    let window: V2ScheduleWindow
     let activeTaskIDs: Set<String>
     let onSelect: (V2ScheduledTask) -> Void
 
@@ -426,7 +426,7 @@ private struct V2ScheduleGridView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     V2ScheduleTimeline(
                         dates: dates,
-                        scheduledTasks: scheduledTasks,
+                        window: window,
                         activeTaskIDs: activeTaskIDs,
                         gutter: gutter,
                         dayWidth: dayWidth,
@@ -481,7 +481,7 @@ private struct V2ScheduleGridView: View {
                 }
 
             ForEach(dates, id: \.self) { date in
-                let items = V2TaskCalendar.tasks(on: date, from: scheduledTasks).filter(\.isAllDay)
+                let items = window.tasks(on: date).filter(\.isAllDay)
                 ZStack(alignment: .leading) {
                     if let first = items.first {
                         Button {
@@ -537,7 +537,7 @@ private struct V2ScheduleGridView: View {
 
 private struct V2ScheduleTimeline: View {
     let dates: [Date]
-    let scheduledTasks: [V2ScheduledTask]
+    let window: V2ScheduleWindow
     let activeTaskIDs: Set<String>
     let gutter: CGFloat
     let dayWidth: CGFloat
@@ -559,10 +559,10 @@ private struct V2ScheduleTimeline: View {
                     .offset(y: hour == startHour ? 2 : CGFloat(hour - startHour) * hourHeight - 6)
             }
 
-            ForEach(timedTasks) { item in
+            ForEach(window.timedTasks) { item in
                 if let dayIndex = dates.firstIndex(where: { V2TaskCalendar.isSameDay($0, item.date) }),
                    let placement = item.timedPlacement {
-                    let overlap = overlapMetrics(for: item, on: item.date)
+                    let overlap = window.overlapMetrics(for: item)
                     let availableWidth = max(18, dayWidth - 4)
                     let eventWidth = availableWidth / CGFloat(overlap.count)
                     let x = gutter
@@ -616,31 +616,6 @@ private struct V2ScheduleTimeline: View {
             }
             context.stroke(path, with: .color(V2Theme.ColorRole.outline.opacity(0.52)), lineWidth: 0.65)
         }
-    }
-
-    private var timedTasks: [V2ScheduledTask] {
-        scheduledTasks.filter { item in
-            item.timedPlacement != nil
-                && dates.contains { V2TaskCalendar.isSameDay($0, item.date) }
-        }
-    }
-
-    private func overlapMetrics(for item: V2ScheduledTask, on date: Date) -> (index: Int, count: Int) {
-        guard let placement = item.timedPlacement else { return (0, 1) }
-        let matching = timedTasks
-            .filter { candidate in
-                guard V2TaskCalendar.isSameDay(candidate.date, date),
-                      let other = candidate.timedPlacement else { return false }
-                let itemEnd = placement.startMinute + placement.durationMinutes
-                let otherEnd = other.startMinute + other.durationMinutes
-                return placement.startMinute < otherEnd && other.startMinute < itemEnd
-            }
-            .sorted { lhs, rhs in
-                let left = lhs.timedPlacement?.startMinute ?? 0
-                let right = rhs.timedPlacement?.startMinute ?? 0
-                return left == right ? lhs.id < rhs.id : left < right
-            }
-        return (matching.firstIndex(where: { $0.id == item.id }) ?? 0, max(1, matching.count))
     }
 
     private var nowMetrics: (x: CGFloat, y: CGFloat)? {
@@ -827,10 +802,27 @@ private enum V2TaskCalendar {
         return (0..<42).map { addingDays($0, to: gridStart) }
     }
 
-    static func tasks(on date: Date, from tasks: [V2ScheduledTask]) -> [V2ScheduledTask] {
-        tasks
-            .filter { isSameDay($0.date, date) }
-            .sorted { lhs, rhs in
+    static func timeLabel(_ minute: Int) -> String {
+        String(format: "%02d:%02d", minute / 60, minute % 60)
+    }
+}
+
+/// Each grid covers consecutive local days. Keep drawing order separate from the order within each day.
+struct V2ScheduleWindow {
+    private let calendar: Calendar
+    private var byDay: [Date: [V2ScheduledTask]] = [:]
+    private(set) var timedTasks: [V2ScheduledTask] = []
+
+    init(_ items: [V2ScheduledTask], dates: [Date]? = nil, calendar: Calendar = .current) {
+        self.calendar = calendar
+        let start = dates?.first.map { calendar.startOfDay(for: $0) } ?? .distantPast
+        let end = dates?.last.flatMap { calendar.dateInterval(of: .day, for: $0)?.end } ?? .distantFuture
+        for item in items where item.date >= start && item.date < end {
+            byDay[calendar.startOfDay(for: item.date), default: []].append(item)
+            if item.timedPlacement != nil { timedTasks.append(item) }
+        }
+        byDay = byDay.mapValues { tasks in
+            tasks.sorted { lhs, rhs in
                 switch (lhs.placement, rhs.placement) {
                 case (.allDay, .timed):
                     return true
@@ -842,10 +834,21 @@ private enum V2TaskCalendar {
                     return lhs.id < rhs.id
                 }
             }
+        }
     }
 
-    static func timeLabel(_ minute: Int) -> String {
-        String(format: "%02d:%02d", minute / 60, minute % 60)
+    func tasks(on date: Date) -> [V2ScheduledTask] {
+        byDay[calendar.startOfDay(for: date)] ?? []
+    }
+
+    func overlapMetrics(for item: V2ScheduledTask) -> (index: Int, count: Int) {
+        guard let placement = item.timedPlacement else { return (0, 1) }
+        let matching = tasks(on: item.date).filter { candidate in
+            guard let other = candidate.timedPlacement else { return false }
+            return placement.startMinute < other.startMinute + other.durationMinutes
+                && other.startMinute < placement.startMinute + placement.durationMinutes
+        }
+        return (matching.firstIndex(where: { $0.id == item.id }) ?? 0, max(1, matching.count))
     }
 }
 

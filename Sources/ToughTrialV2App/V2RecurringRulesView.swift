@@ -131,12 +131,12 @@ struct V2RecurringRulesView: View {
                 }.accessibilityIdentifier("recurring.today.\(rule.id)")
                 HStack {
                     if plan.status == .completed || plan.status == .notCompleted {
-                        Button("恢复") { _ = store.setDailyPlanStatus(plan.id, status: .planned) }
+                        Button("恢复") { _ = store.setDailyPlanStatus(plan, status: .planned) }
                             .accessibilityIdentifier("recurring.today.restore.\(rule.id)")
                     } else {
-                        Button("完成今天") { _ = store.setDailyPlanStatus(plan.id, status: .completed) }
+                        Button("完成今天") { _ = store.setDailyPlanStatus(plan, status: .completed) }
                             .accessibilityIdentifier("recurring.today.complete.\(rule.id)")
-                        Button("今天没做") { _ = store.setDailyPlanStatus(plan.id, status: .notCompleted) }
+                        Button("今天没做") { _ = store.setDailyPlanStatus(plan, status: .notCompleted) }
                             .accessibilityIdentifier("recurring.today.skip.\(rule.id)")
                     }
                 }.buttonStyle(.bordered).controlSize(.large).disabled(!store.canWrite)

@@ -8,7 +8,7 @@ struct V2ActivityTagPicker: View {
     @State private var issue: String?
     @State private var showManager = false
     @State private var suggestionTask: V2Task?
-    private var task: V2Task? { store.engine.snapshot.tasks.first { $0.id == taskID } }
+    private var task: V2Task? { store.engine.task(id: taskID) }
     var body: some View {
         if let task {
             VStack(alignment: .leading, spacing: 8) {
@@ -52,7 +52,7 @@ struct V2ActivityTagPicker: View {
         guard beforeChange() else { return }
         do {
             // Saving an editor may update the task. Read the committed version only after save.
-            guard let latest = store.engine.snapshot.tasks.first(where: { $0.id == taskID }) else { return }
+            guard let latest = store.engine.task(id: taskID) else { return }
             _ = try store.engine.setTaskActivityTag(taskID: taskID, tagID: id, expectedTask: latest)
             store.refreshProjection(at: Date()); issue = nil
         } catch { issue = error.localizedDescription }

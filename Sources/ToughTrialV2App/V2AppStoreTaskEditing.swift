@@ -3,17 +3,7 @@ import ToughTrialV2Core
 
 extension V2AppStore {
     func planReminderItems(at date: Date = Date()) -> [V2PlanItem] {
-        let snapshot = engine.snapshot
-        let today = calendar.startOfDay(for: date)
-        let runningPlans = Set(snapshot.executionSegments.filter { $0.endAt == nil }.compactMap(\.createdFromPlanItemID))
-        let unavailable = Set(snapshot.tasks.filter { $0.status == .done || $0.status == .archived }.map(\.id))
-        return snapshot.planItems.filter { item in
-            item.status == .planned && item.date >= today && !runningPlans.contains(item.id)
-                && item.taskID.map { !unavailable.contains($0) } != false
-        }.sorted {
-            if $0.date != $1.date { return $0.date < $1.date }
-            return ($0.startAt ?? .distantFuture) < ($1.startAt ?? .distantFuture)
-        }
+        taskRows(at: date).reminders
     }
 
     @discardableResult
@@ -32,10 +22,10 @@ extension V2AppStore {
     func setPlanTime(_ original: V2PlanItem, startAt: Date?, requiresFutureTime: Bool = false,
                      at date: Date = Date()) -> V2ScheduleReceipt? {
         taskChange(at: date) {
-            guard planReminderItems(at: date).contains(where: { $0.id == original.id }),
-                  let current = engine.snapshot.planItems.first(where: { $0.id == original.id }) else {
+            guard planReminderItems(at: date).contains(where: { $0.id == original.id }) else {
                 throw V2TaskEditingError.planUnavailable
             }
+            let current = try engine.planItemForAction(id: original.id)
             guard current == original else { throw V2TaskEditingError.changed }
             let calendar = planCalendar(for: original)
             let normalized = startAt.map { calendar.dateInterval(of: .minute, for: $0)!.start }
@@ -86,7 +76,7 @@ extension V2AppStore {
     func setTaskCompletion(taskID: String, completed: Bool, at date: Date = Date()) -> V2ScheduleReceipt? {
         if engine.snapshot.recurringRules.contains(where: { $0.taskID == taskID }),
            let plan = engine.dailyPlanItem(taskID: taskID, at: dailyRulesNow(date)) {
-            return setDailyPlanStatus(plan.id, status: completed ? .completed : .planned, at: date)
+            return setDailyPlanStatus(plan, status: completed ? .completed : .planned, at: date)
         }
         let ending = state.activeSessions.filter { $0.taskID == taskID }
         let receipt = taskChange(at: date) {
@@ -99,7 +89,7 @@ extension V2AppStore {
             completionUndoExpiry?.cancel()
             completionUndoNotice = nil
             if completed {
-                let title = engine.snapshot.tasks.first { $0.id == taskID }?.title ?? "任务"
+                let title = engine.task(id: taskID)?.title ?? "任务"
                 completionUndoNotice = .init(id: receipt.id, title: title, expiresAt: Date().addingTimeInterval(5))
                 completionUndoExpiry = Task { @MainActor [weak self] in
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }

@@ -80,6 +80,33 @@ final class MacTaskInteractionTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 3), app.debugDescription)
     }
 
+    func testClassificationUndoBelongsToTheSelectedTask() throws {
+        create("First")
+        create("Second")
+        taskButton("First").click()
+        let menu = app.menuButtons["分类"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 3), app.debugDescription)
+        menu.click()
+        app.menuItems["目标"].click()
+        let undo = app.buttons["撤销分类"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        taskButton("Second").click()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["分类已保存"].exists)
+        menu.click()
+        app.menuItems["承诺"].click()
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        undo.click()
+        XCTAssertTrue(app.staticTexts["已撤销"].waitForExistence(timeout: 3))
+        let url = URL(fileURLWithPath: dataPath).appendingPathComponent("v2-snapshot.json")
+        let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let tasks = try XCTUnwrap(snapshot["tasks"] as? [[String: Any]])
+        XCTAssertEqual(tasks.first { $0["title"] as? String == "First" }?["kind"] as? String, "goal")
+        let second = try XCTUnwrap(tasks.first { $0["title"] as? String == "Second" })
+        XCTAssertNil(second["kind"])
+    }
+
+    @MainActor
     func testCurrentListQuickActionsAndLatestCompletionUndo() throws {
         for title in ["Goal", "First", "Second"] { create(title) }
         let firstID = app.buttons["完成任务：First"].identifier.replacingOccurrences(of: "mac.tasks.complete.", with: "")
@@ -131,6 +158,20 @@ final class MacTaskInteractionTests: XCTestCase {
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "mac-current-quick-actions"; shot.lifetime = .keepAlways; add(shot)
     }
 
+    @MainActor
+    private func undoTaskAction() {
+        let undo = app.buttons["task.actions.undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5), app.debugDescription)
+        let viewport = app.scrollViews.containing(.button, identifier: "task.actions.undo").firstMatch.frame
+        XCTAssertTrue(viewport.contains(undo.frame), "撤销按钮 \(undo.frame) 应完整显示在 \(viewport) 内")
+        XCTAssertGreaterThanOrEqual(undo.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(undo.frame.height, 44)
+        undo.click()
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 3), app.debugDescription)
+        XCTAssertEqual(app.staticTexts["task.actions.feedback"].value as? String, "已撤销")
+    }
+
+    @MainActor
     func testTaskRelationshipsCreateAttachDetachAndCancelPlan() throws {
         for title in ["Compose root", "Compose one", "Compose two"] { create(title) }
         func click(_ id: String) {
@@ -156,7 +197,7 @@ final class MacTaskInteractionTests: XCTestCase {
         let tasks = try snapshot()["tasks"] as! [[String: Any]]
         let rootID = tasks.first { $0["title"] as? String == "Compose root" }!["id"] as! String
         XCTAssertEqual(tasks.filter { $0["parentID"] as? String == rootID }.count, 2)
-        click("task.actions.undo")
+        undoTaskAction()
         XCTAssertEqual((try snapshot()["tasks"] as! [[String: Any]]).filter { $0["parentID"] != nil }.count, 0)
         taskButton("Compose one").click(); click("task.actions.parent")
         XCTAssertFalse(app.buttons["tree.destination.detach"].exists)
@@ -172,10 +213,11 @@ final class MacTaskInteractionTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'task.actions.cancelPlan.'")).firstMatch.click()
         XCTAssertTrue(app.buttons["task.actions.today"].isEnabled)
         XCTAssertEqual((try snapshot()["planItems"] as! [[String: Any]]).first?["status"] as? String, "canceled")
-        click("task.actions.undo")
+        undoTaskAction()
         XCTAssertFalse(app.buttons["task.actions.today"].isEnabled)
     }
 
+    @MainActor
     func testTaskActionsConnectTodayTreeTimeAndHistory() throws {
         create("Action parent"); create("Action child")
         func click(_ id: String) {
@@ -191,7 +233,7 @@ final class MacTaskInteractionTests: XCTestCase {
         click("task.actions.today")
         XCTAssertFalse(app.buttons["task.actions.today"].isEnabled)
         XCTAssertEqual((try snapshot()["planItems"] as! [[String: Any]]).count, 1)
-        click("task.actions.undo")
+        undoTaskAction()
         XCTAssertEqual((try snapshot()["planItems"] as! [[String: Any]]).count, 0)
         click("task.actions.today")
         let originalPlan = (try snapshot()["planItems"] as! [[String: Any]])[0]
@@ -200,7 +242,7 @@ final class MacTaskInteractionTests: XCTestCase {
         let changedPlan = (try snapshot()["planItems"] as! [[String: Any]])[0]
         XCTAssertEqual(changedPlan["id"] as? String, originalPlan["id"] as? String)
         XCTAssertNotEqual(changedPlan["date"] as? Double, originalPlan["date"] as? Double)
-        click("task.actions.undo")
+        undoTaskAction()
         click("task.actions.parent")
         click("tree.destination.new")
         app.textFields["tree.destination.title"].click(); app.textFields["tree.destination.title"].typeText("Action tree")
@@ -287,26 +329,148 @@ final class MacTaskInteractionTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["给想做的事一个位置"].exists)
     }
 
+    @MainActor
+    func testListReflectsTodayCompletionAndUndoWhileAway() throws {
+        create("Across pages")
+        app.buttons["task.actions.today"].click()
+        let snapshot = URL(fileURLWithPath: dataPath).appendingPathComponent("v2-snapshot.json")
+        func checkSaved(_ task: String, _ plan: String) throws {
+            let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: snapshot)) as? [String: Any])
+            let tasks = try XCTUnwrap(json["tasks"] as? [[String: Any]])
+            let plans = try XCTUnwrap(json["planItems"] as? [[String: Any]])
+            XCTAssertEqual(tasks.count, 1)
+            XCTAssertEqual(plans.count, 1)
+            XCTAssertEqual(tasks.first?["status"] as? String, task)
+            XCTAssertEqual(plans.first?["status"] as? String, plan)
+            XCTAssertEqual(try XCTUnwrap(tasks.first?["id"] as? String), plans.first?["taskID"] as? String)
+        }
+        try checkSaved("notStarted", "planned")
+        for undo in [true, false] {
+            let show = app.buttons["task.actions.showToday"]
+            XCTAssertTrue(show.waitForExistence(timeout: 5))
+            show.click()
+            let complete = app.buttons["today.complete.Across pages"]
+            XCTAssertTrue(complete.waitForExistence(timeout: 5))
+            XCTAssertFalse(taskButton("Across pages").exists)
+            complete.click()
+            try checkSaved("done", "completed")
+            if undo {
+                app.buttons["tasks.completion.undo"].click()
+                try checkSaved("notStarted", "planned")
+            }
+            app.buttons["mac.nav.tasks.任务"].click()
+            XCTAssertTrue(app.buttons["mac.tasks.new"].waitForExistence(timeout: 5))
+            XCTAssertEqual(taskButton("Across pages").exists, undo)
+        }
+        filter("已完成")
+        XCTAssertTrue(taskButton("Across pages").waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["恢复待办：Across pages"].isEnabled)
+        try checkSaved("done", "completed")
+        sort("最近更新")
+        app.buttons["mac.nav.tasks.今天"].click()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 4))
+        app.buttons["mac.nav.tasks.任务"].click()
+        XCTAssertTrue(taskButton("Across pages").waitForExistence(timeout: 5))
+        XCTAssertEqual(app.popUpButtons["mac.tasks.sort"].value as? String, "最近更新")
+        app.buttons["恢复待办：Across pages"].click()
+        XCTAssertTrue(app.staticTexts["暂无已完成的任务"].waitForExistence(timeout: 3))
+        try checkSaved("notStarted", "planned")
+        filter("当前")
+        XCTAssertTrue(taskButton("Across pages").waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testReturningToListRestoresSearchWithoutSharingTheEditorWithOtherPages() {
+        create("Bound task")
+        let search = app.textFields["mac.tasks.search"]
+        search.click()
+        search.typeText("Bound")
+        XCTAssertTrue(taskButton("Bound task").waitForExistence(timeout: 4))
+        app.buttons["mac.nav.assistant.助手"].click()
+        let composer = app.textViews["assistant.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertFalse(search.exists)
+        XCTAssertFalse(editor.exists)
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).click()
+        app.typeText("Assistant draft")
+        XCTAssertEqual(composer.value as? String, "Assistant draft")
+        app.buttons["mac.nav.tasks.任务"].click()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "Bound")
+        XCTAssertEqual(editor.value as? String, "Bound task")
+        editor.click()
+        editor.typeKey("a", modifierFlags: .command)
+        editor.typeText("Bound edit")
+        app.buttons["mac.nav.tasks.今天"].click()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(search.exists)
+        app.buttons["mac.nav.tasks.任务"].click()
+        XCTAssertTrue(taskButton("Bound edit").waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Bound edit")
+        XCTAssertEqual(search.value as? String, "Bound")
+        search.click()
+        search.typeKey("a", modifierFlags: .command)
+        search.typeKey(.delete, modifierFlags: [])
+        app.buttons["mac.nav.tasks.今天"].click()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(search.exists)
+        XCTAssertFalse(taskButton("Bound edit").exists)
+        app.buttons["mac.nav.tasks.任务"].click()
+        XCTAssertTrue(taskButton("Bound edit").waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "")
+        XCTAssertEqual(editor.value as? String, "Bound edit")
+        search.click()
+        search.typeText("absent")
+        XCTAssertTrue(app.staticTexts["没有匹配的任务"].waitForExistence(timeout: 4))
+        search.typeKey("a", modifierFlags: .command)
+        search.typeKey(.delete, modifierFlags: [])
+        XCTAssertTrue(taskButton("Bound edit").waitForExistence(timeout: 4))
+        app.terminate()
+        openTaskWorkspace()
+        XCTAssertTrue(taskButton("Bound edit").waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Bound edit")
+    }
+
     func testAllViewsSearchAndCompletionFeedback() {
         create("Visible task")
         for lens in ["结构", "时间", "鱼骨", "列表"] {
             app.buttons["mac.tasks.lens." + lens].click()
-            if lens == "鱼骨" {
+            if lens == "结构" {
+                let collect = app.buttons["growth.collectLoose"]
+                XCTAssertTrue(collect.waitForExistence(timeout: 3))
+                XCTAssertTrue(collect.isEnabled)
+                XCTAssertTrue(collect.label.contains("1"))
+                collect.click()
+                let node = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'growth.node.' AND label CONTAINS 'Visible task'")).firstMatch
+                XCTAssertTrue(node.waitForExistence(timeout: 3))
+                node.click()
+                XCTAssertTrue(app.staticTexts["growth.detail.title"].exists)
+                app.buttons["growth.detail.close"].click()
+                app.buttons["growth.undo"].click()
+                XCTAssertTrue(collect.waitForExistence(timeout: 3))
+                XCTAssertTrue(collect.isEnabled)
+            } else if lens == "鱼骨" {
                 XCTAssertTrue(app.staticTexts["还没有可见完成节点"].exists)
             } else if lens == "时间" { XCTAssertTrue(app.buttons["time-scale-月"].exists) }
             else { XCTAssertTrue(taskButton("Visible task").exists) }
         }
         let search = app.textFields["mac.tasks.search"]
         search.click(); search.typeText("no match")
-        XCTAssertTrue(app.staticTexts["没有匹配的任务"].exists)
+        XCTAssertTrue(app.staticTexts["没有匹配的任务"].waitForExistence(timeout: 4))
+        search.typeKey("a", modifierFlags: .command); search.typeText("visible")
+        XCTAssertTrue(taskButton("Visible task").waitForExistence(timeout: 4))
+        search.typeText("x")
+        XCTAssertTrue(app.staticTexts["没有匹配的任务"].waitForExistence(timeout: 4))
         search.typeKey("a", modifierFlags: .command); search.typeKey(.delete, modifierFlags: [])
-        XCTAssertTrue(taskButton("Visible task").exists)
+        XCTAssertTrue(taskButton("Visible task").waitForExistence(timeout: 4))
     }
 
+    @MainActor
     private func filter(_ title: String) {
-        let control = app.descendants(matching: .any).matching(identifier: "mac.tasks.filter").firstMatch
-        let option = control.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
-        XCTAssertTrue(option.exists, app.debugDescription); option.click()
+        let option = app.radioGroups["mac.tasks.filter"].radioButtons[title]
+        XCTAssertTrue(option.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertTrue(option.isEnabled)
+        option.click()
     }
 
     private func sort(_ title: String) {
@@ -314,6 +478,7 @@ final class MacTaskInteractionTests: XCTestCase {
         app.menuItems[title].click()
     }
 
+    @MainActor
     func testChronologySortFiltersAutosaveCompletionUndoAndSearch() throws {
         create("Older task")
         create("Newer task")
@@ -347,7 +512,7 @@ final class MacTaskInteractionTests: XCTestCase {
         XCTAssertEqual(taskButton("Newer task").value as? String, "未开始")
         let search = app.textFields["mac.tasks.search"]
         search.click(); search.typeText("no match")
-        XCTAssertTrue(app.staticTexts["没有匹配的任务"].exists)
+        XCTAssertTrue(app.staticTexts["没有匹配的任务"].waitForExistence(timeout: 4))
         search.typeKey("a", modifierFlags: .command); search.typeKey(.delete, modifierFlags: [])
         XCTAssertEqual(today.label, "今天 · 2")
         let snapshot = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: dataPath).appendingPathComponent("v2-snapshot.json"))) as! [String: Any]
@@ -358,7 +523,13 @@ final class MacTaskInteractionTests: XCTestCase {
         shot.name = "mac-task-chronology"; shot.lifetime = .keepAlways; add(shot)
     }
 
-    func testUpdatedSortReleasesAfterChangingViewsAndExplicitSave() {
+    func testUpdatedSortReleasesAfterChangingViewsAndExplicitSave() throws {
+        func savedSecond() throws -> NSDictionary {
+            let url = URL(fileURLWithPath: dataPath).appendingPathComponent("v2-snapshot.json")
+            let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            let rows = try XCTUnwrap(snapshot["tasks"] as? [[String: Any]])
+            return try XCTUnwrap(rows.first { $0["title"] as? String == "Second" }) as NSDictionary
+        }
         create("First")
         create("Second")
         sort("最近更新")
@@ -370,16 +541,19 @@ final class MacTaskInteractionTests: XCTestCase {
         app.buttons["mac.tasks.lens.列表"].click()
         XCTAssertLessThan(taskButton("First edited").frame.minY, taskButton("Second").frame.minY)
         taskButton("Second").click()
+        let beforeCompletion = try savedSecond()
         app.buttons["完成任务：Second"].click()
         XCTAssertFalse(taskButton("Second").exists)
         app.buttons["tasks.completion.undo"].click()
-        XCTAssertLessThan(taskButton("Second").frame.minY, taskButton("First edited").frame.minY)
-        taskButton("First edited").click()
-        editor.click(); editor.typeKey("a", modifierFlags: .command); editor.typeText("First saved")
-        XCTAssertTrue(taskButton("First saved").waitForExistence(timeout: 5))
-        XCTAssertLessThan(taskButton("Second").frame.minY, taskButton("First saved").frame.minY)
+        // Undo restores the original update timestamp as well as the completion state.
+        XCTAssertEqual(try savedSecond(), beforeCompletion)
+        XCTAssertLessThan(taskButton("First edited").frame.minY, taskButton("Second").frame.minY)
+        taskButton("Second").click()
+        editor.click(); editor.typeKey("a", modifierFlags: .command); editor.typeText("Second saved")
+        XCTAssertTrue(taskButton("Second saved").waitForExistence(timeout: 5))
+        XCTAssertLessThan(taskButton("First edited").frame.minY, taskButton("Second saved").frame.minY)
         editor.typeKey(.return, modifierFlags: .shift)
-        XCTAssertLessThan(taskButton("First saved").frame.minY, taskButton("Second").frame.minY)
+        XCTAssertLessThan(taskButton("Second saved").frame.minY, taskButton("First edited").frame.minY)
     }
 
     func testFiveTimeBucketsFromStoredTimestamps() throws {
@@ -400,11 +574,20 @@ final class MacTaskInteractionTests: XCTestCase {
         try FileManager.default.removeItem(at: URL(fileURLWithPath: dataPath).appendingPathComponent("task-editor-draft.json"))
         openTaskWorkspace()
         XCTAssertTrue(taskButton("Bucket 0").waitForExistence(timeout: 10))
-        for (id, title) in [("today", "今天"), ("yesterday", "昨天"), ("lastWeek", "近7天"), ("lastMonth", "近30天"), ("older", "30天以前")] {
+        let list = app.scrollViews.containing(NSPredicate(format: "identifier BEGINSWITH 'mac.tasks.open.'")).firstMatch
+        func checkHeader(_ id: String, _ title: String) {
             let header = app.staticTexts["mac.tasks.group." + id]
+            for _ in 0..<6 {
+                if header.exists { break }
+                list.scroll(byDeltaX: 0, deltaY: -180)
+            }
+            XCTAssertTrue(header.waitForExistence(timeout: 3), app.debugDescription)
             XCTAssertEqual(header.label, title + " · 1")
         }
+        for (id, title) in [("today", "今天"), ("yesterday", "昨天"), ("lastWeek", "近7天"), ("lastMonth", "近30天"), ("older", "30天以前")] {
+            checkHeader(id, title)
+        }
         sort("最近更新")
-        XCTAssertEqual(app.staticTexts["mac.tasks.group.older"].label, "30天以前 · 1")
+        checkHeader("older", "30天以前")
     }
 }

@@ -28,9 +28,18 @@ final class MacAppModel: ObservableObject {
         }
     }
 
-    init(directory: URL) throws {
+    convenience init(directory: URL) throws {
+        try self.init(directory: directory, workspace: V2TaskWorkspace(directory: directory))
+    }
+
+    convenience init(opening directory: URL) async throws {
+        let workspace = try await V2TaskWorkspace(opening: directory)
+        try self.init(directory: directory, workspace: workspace)
+    }
+
+    private init(directory: URL, workspace: V2TaskWorkspace) throws {
         self.directory = directory
-        workspace = try V2TaskWorkspace(directory: directory)
+        self.workspace = workspace
         store = V2AppStore(engine: workspace.engine, memoryStoreURL: directory.appendingPathComponent("memory.json"),
             transcriptionDirectory: directory.appendingPathComponent("transcriptions", isDirectory: true))
         #if DEBUG
@@ -51,7 +60,7 @@ final class MacAppModel: ObservableObject {
                 guard let self else { return }
                 self.workspace.refreshExternalChanges()
                 self.store.refreshCommittedChanges()
-                self.capture.refresh()
+                if self.capture.state != self.workspace.engine.snapshot.capture { self.capture.refresh() }
             }
         }
     }

@@ -196,8 +196,8 @@ extension V2AppStore {
                     if status == .notDetermined { try await self.notificationService.requestPermission() }
                 }
                 // Re-read after permission: completion/undo may have changed the plans meanwhile.
-                let snapshot = self.engine.snapshot
-                let affected = planIDs.union(snapshot.planItems.filter { $0.taskID.map(taskIDs.contains) == true }.map(\.id))
+                var affected = planIDs
+                for taskID in taskIDs { affected.formUnion(self.engine.planItems(forTaskID: taskID).map(\.id)) }
                 let eligible = self.planReminderItems().filter { affected.contains($0.id) }
                 try await self.notificationService.replaceIfAuthorized(planItems: eligible,
                     affectedIDs: affected, now: Date(), calendar: self.calendar)

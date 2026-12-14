@@ -4,6 +4,33 @@ import ToughTrialV2Core
 
 @MainActor
 final class V2TodayQueueTests: XCTestCase {
+    func testOpeningWorkspaceUsesTheSelectedFileAndProtectsUnreadableData() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let disk = V2JSONSnapshotStore(fileURL: dir.appendingPathComponent("history.json"))
+        let writer = try V2Engine.load(from: disk)
+        let item = try writer.quickInsertTodayTask(title: "打开前保存", at: Date())
+        let saved = try disk.load()
+        XCTAssertEqual(saved.tasks.map(\.id), [item.task.id])
+        let opened = await V2AppStore.openWorkspace(at: disk.fileURL)
+        let store = try XCTUnwrap(opened)
+        XCTAssertTrue(store.canWrite)
+        XCTAssertEqual(store.state.timelineItems.first?.planItemID, item.planItem.id)
+        let receipt = try XCTUnwrap(store.setTaskCompletion(taskID: item.task.id, completed: true))
+        XCTAssertEqual(try disk.load().tasks.first?.status, .done)
+        XCTAssertTrue(store.undoTaskChange(receiptID: receipt.id))
+        XCTAssertEqual(try disk.load().tasks, saved.tasks)
+
+        let badURL = dir.appendingPathComponent("unreadable.json")
+        let broken = Data("{\"planItems\":[".utf8)
+        try broken.write(to: badURL)
+        let failed = await V2AppStore.openWorkspace(at: badURL)
+        let protected = try XCTUnwrap(failed)
+        XCTAssertFalse(protected.canWrite)
+        XCTAssertTrue(protected.errorMessage?.contains("原文件已保留") == true)
+        XCTAssertEqual(try Data(contentsOf: badURL), broken)
+    }
+
     func testTaskListGroupsFollowExecutionCompletionRestoreAndUndo() throws {
         let engine = V2Engine()
         let now = Date()
@@ -36,13 +63,20 @@ final class V2TodayQueueTests: XCTestCase {
         XCTAssertNotNil(store.setTaskCompletion(taskID: b.task.id, completed: false, at: now.addingTimeInterval(6)))
         XCTAssertEqual(ids(.notStarted), [c.task.id])
         XCTAssertEqual(ids(.inProgress), [a.task.id, b.task.id])
-        XCTAssertEqual(store.todayRunningSessions.map(\.taskID), [a.task.id])
+        XCTAssertTrue(store.todayRunningSessions.isEmpty)
+        let paused = try XCTUnwrap(engine.snapshot.executionSegments.first { $0.taskID == a.task.id })
+        XCTAssertEqual(paused.endAt, now.addingTimeInterval(1))
+        XCTAssertEqual(paused.endReason, .paused)
 
-        // Completion wins over a retained open timer; grouping must not close that timer.
+        // Completing an auto-paused task must keep the old interval and close the logical session.
         XCTAssertNotNil(store.setTaskCompletion(taskID: a.task.id, completed: true, at: now.addingTimeInterval(7)))
         XCTAssertEqual(ids(.completed), [a.task.id])
         XCTAssertEqual(ids(.inProgress), [b.task.id])
-        XCTAssertNil(engine.snapshot.executionSegments.first { $0.taskID == a.task.id }?.endAt)
+        XCTAssertEqual(engine.snapshot.executionSegments.first { $0.id == paused.id }, paused)
+        let marker = try XCTUnwrap(engine.snapshot.executionSegments.last { $0.logicalSessionID == paused.logicalSessionID })
+        XCTAssertEqual(marker.endReason, .stopped)
+        XCTAssertEqual(marker.startAt, marker.endAt)
+        XCTAssertTrue(store.state.activeSessions.allSatisfy { $0.taskID != a.task.id })
     }
 
     func testTaskListGroupsRetainExplicitPauseAndRestoredExecutionHistory() throws {
@@ -90,7 +124,7 @@ final class V2TodayQueueTests: XCTestCase {
         XCTAssertEqual(V2TaskListGroup.allCases, [.inProgress, .notStarted, .completed])
     }
 
-    func testUnifiedTimelineKeepsOtherRunningWorkAndQuietCompletedItems() throws {
+    func testUnifiedTimelineKeepsPausedWorkAndDoesNotRestartItAfterCompletion() throws {
         let engine = V2Engine()
         let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3600)
         let a = try engine.quickInsertTodayTask(title: "A", at: now)
@@ -103,19 +137,24 @@ final class V2TodayQueueTests: XCTestCase {
         store.startTodayItem(bItem, at: now.addingTimeInterval(60))
         let aSegment = try XCTUnwrap(engine.snapshot.executionSegments.first { $0.taskID == a.task.id })
         XCTAssertEqual(Set(store.todayTimelineItems.compactMap(\.taskID)), [a.task.id, c.task.id])
-        XCTAssertEqual(store.todayRunningSession(for: aItem)?.id, aSegment.logicalSessionID)
+        XCTAssertNil(store.todayRunningSession(for: aItem))
+        XCTAssertEqual(store.todayRunningSessions.map(\.taskID), [b.task.id])
+        XCTAssertEqual(aSegment.endAt, now.addingTimeInterval(60))
+        XCTAssertEqual(aSegment.endReason, .paused)
+        XCTAssertEqual(store.state.activeSessions.first { $0.id == aSegment.logicalSessionID }?.status, .paused)
         XCTAssertNil(store.todayRunningSession(for: try XCTUnwrap(store.todayTimelineItems.first { $0.taskID == c.task.id })))
 
         store.completeTodaySession(try XCTUnwrap(store.todayRunningSessions.first), at: now.addingTimeInterval(120))
-        XCTAssertEqual(store.todayRunningSessions.first?.taskID, a.task.id)
-        XCTAssertNil(engine.snapshot.executionSegments.first { $0.id == aSegment.id }?.endAt)
+        XCTAssertTrue(store.todayRunningSessions.isEmpty)
+        XCTAssertEqual(engine.snapshot.executionSegments.first { $0.id == aSegment.id }, aSegment)
         let completed = try XCTUnwrap(store.todayTimelineItems.first { $0.taskID == b.task.id })
         XCTAssertTrue(completed.isDone)
         XCTAssertNil(store.state.selectedTimelineItemID)
-        XCTAssertEqual(Set(store.todayTimelineItems.compactMap(\.taskID)), [b.task.id, c.task.id])
+        XCTAssertEqual(Set(store.todayTimelineItems.compactMap(\.taskID)), [a.task.id, b.task.id, c.task.id])
         store.restoreTodayItem(completed, at: now.addingTimeInterval(130))
         XCTAssertEqual(store.todayTimelineItems.first { $0.taskID == b.task.id }?.isDone, false)
-        XCTAssertEqual(store.todayRunningSessions.count, 1)
+        XCTAssertTrue(store.todayRunningSessions.isEmpty)
+        XCTAssertEqual(store.state.activeSessions.first { $0.taskID == a.task.id }?.totalElapsedSeconds, 60)
         XCTAssertEqual(engine.snapshot.executionSegments.count, 2)
     }
 
@@ -127,18 +166,21 @@ final class V2TodayQueueTests: XCTestCase {
         let store = V2AppStore(engine: engine)
         store.refreshProjection(at: now.addingTimeInterval(2))
         let primary = try XCTUnwrap(store.todayRunningSessions.first)
-        let otherID = primary.id == a.logicalSessionID ? b.logicalSessionID : a.logicalSessionID
+        XCTAssertEqual(primary.id, b.logicalSessionID)
         let other = try XCTUnwrap(store.todayTimelineItems.first)
         XCTAssertEqual(store.todayTimelineItems.count, 1)
         XCTAssertEqual(other.kind, .executionRecord)
-        XCTAssertEqual(store.todayRunningSession(for: other)?.id, otherID)
+        XCTAssertTrue(other.id.hasPrefix("execution-session-\(a.logicalSessionID)-"))
+        XCTAssertNil(store.todayRunningSession(for: other))
+        XCTAssertEqual(store.state.activeSessions.first { $0.id == a.logicalSessionID }?.status, .paused)
         store.pauseTodaySession(primary.id, at: now.addingTimeInterval(3))
-        XCTAssertEqual(store.todayRunningSessions.first?.id, otherID)
-        XCTAssertEqual(store.todayTimelineItems.count, 1)
-        XCTAssertNil(store.todayRunningSession(for: try XCTUnwrap(store.todayTimelineItems.first)))
+        XCTAssertTrue(store.todayRunningSessions.isEmpty)
+        XCTAssertEqual(store.todayTimelineItems.count, 2)
+        XCTAssertEqual(Set(store.todayTimelineItems.map(\.title)), [a.titleSnapshot, b.titleSnapshot])
+        XCTAssertTrue(store.todayTimelineItems.allSatisfy { store.todayRunningSession(for: $0) == nil })
     }
 
-    func testPausePromotesQueueHeadAndContinueCreatesNewSegment() throws {
+    func testPauseDoesNotPromoteAnotherTaskAndContinueCreatesNewSegment() throws {
         let engine = V2Engine()
         let base = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3600)
         let a = try engine.quickInsertTodayTask(title: "A", at: base)
@@ -153,11 +195,14 @@ final class V2TodayQueueTests: XCTestCase {
         XCTAssertEqual(store.todayTimelineItems.map(\.taskID), [a.task.id])
         let aSegment = try XCTUnwrap(engine.snapshot.executionSegments.first { $0.taskID == a.task.id })
         store.pauseTodaySession(bSession.id, at: base.addingTimeInterval(120))
-        XCTAssertEqual(store.todayRunningSessions.first?.taskID, a.task.id)
+        XCTAssertTrue(store.todayRunningSessions.isEmpty)
+        XCTAssertEqual(aSegment.endAt, base.addingTimeInterval(60))
+        XCTAssertEqual(aSegment.endReason, .paused)
+        XCTAssertEqual(store.state.activeSessions.first { $0.id == aSegment.logicalSessionID }?.status, .paused)
         XCTAssertEqual(engine.snapshot.executionSegments.first { $0.id == aSegment.id }?.startAt, base)
         XCTAssertEqual(engine.snapshot.executionSegments.count, 2)
-        XCTAssertEqual(store.todayTimelineItems.first?.taskID, b.task.id)
-        XCTAssertEqual(store.todayTimelineItems.first?.isDone, false)
+        XCTAssertEqual(store.todayTimelineItems.map(\.id), [aItem.id, bItem.id].sorted())
+        XCTAssertEqual(store.todayTimelineItems.first { $0.taskID == b.task.id }?.isDone, false)
         store.startTodayItem(bItem, at: base.addingTimeInterval(180))
         XCTAssertEqual(engine.snapshot.executionSegments.count, 3)
         XCTAssertEqual(store.todayRunningSessions.first?.totalElapsedSeconds, 60)

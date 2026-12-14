@@ -11,8 +11,8 @@ struct V2TodayExecutionBoard: View {
 
     var body: some View {
         let items = store.todayTimelineItems
-        let editablePlans = Dictionary(uniqueKeysWithValues: store.planReminderItems().map { ($0.id, $0) })
-        VStack(alignment: .leading, spacing: 12) {
+        let editablePlans = Dictionary(store.planReminderItems().lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        LazyVStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("今日规划 · \(items.count)")
                     .font(V2Theme.TypeRole.titleLarge)
@@ -134,6 +134,7 @@ struct V2TodayExecutionBoard: View {
 
             if let plan = editablePlan {
                 Button {
+                    guard store.validateTodayPlan(item) else { return }
                     editingPlan = plan
                 } label: {
                     Label(plan.startAt == nil ? "设置时间" : "修改时间", systemImage: "clock")
@@ -162,13 +163,14 @@ struct V2TodayExecutionBoard: View {
                         Button("开始 / 继续", systemImage: "play.fill") { store.startTodayItem(item) }
                             .accessibilityIdentifier("today.start.\(item.title)")
                         Button("Zen", systemImage: "leaf.fill") {
+                            guard store.validateTodayPlan(item) else { return }
                             store.startZen(planItemID: item.planItemID, taskID: item.taskID, title: item.title)
                         }
                         .accessibilityIdentifier("today.zen.\(item.title)")
                         Button("完成", systemImage: "checkmark") { store.completeTodayItem(item) }
                             .accessibilityIdentifier("today.complete.\(item.title)")
                         if let plan = store.dailyPlan(for: item) {
-                            Button("今天没做", systemImage: "minus.circle") { _ = store.setDailyPlanStatus(plan.id, status: .notCompleted) }
+                            Button("今天没做", systemImage: "minus.circle") { _ = store.setDailyPlanStatus(plan, status: .notCompleted) }
                                 .accessibilityIdentifier("today.skip.\(item.title)")
                         }
                     }

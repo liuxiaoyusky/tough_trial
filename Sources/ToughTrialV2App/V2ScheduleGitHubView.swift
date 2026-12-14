@@ -155,7 +155,10 @@ struct V2ScheduleGitHubView: View {
                         Text("首次合并前的本机日程已备份。需要恢复时，请打开“日程文件与历史版本”。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if github?.lastFailure != nil {
+                    if github?.lastFailure == .invalidDocument {
+                        Text("请检查日程文件格式和大小（上限 1 MB），处理后手动重试。本地修改已保留。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if github?.lastFailure != nil {
                         Text("上次同步未完成，本地修改已保留。检查网络与凭据后可以重试。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -438,7 +441,7 @@ extension V2AppStore {
                         try V2PluginStore.shared.validate(ticket)
                     }
                 } catch { scheduleSyncError = "本地修改已保留，但同步状态暂时无法保存。" }
-                refreshProjection(at: Date())
+                refreshCommittedChanges()
             }
             if scheduleSyncError == nil { scheduleSyncError = error.localizedDescription }
         }
@@ -463,10 +466,16 @@ extension V2AppStore {
                 try await MainActor.run { try V2PluginStore.shared.validate(ticket) }
             })
             try V2PluginStore.shared.validate(ticket)
+            let beforeSync = engine.workspaceRevision
+            let firstSync = engine.snapshot.scheduleDocumentState?.github?.lastSyncedAt == nil
             try await engine.acceptScheduleSync(transfer) {
                 try V2PluginStore.shared.validate(ticket)
             }
-            refreshAfterScheduleFileChange()
+            if firstSync || beforeSync != engine.workspaceRevision || dailyRulesError != nil {
+                refreshAfterScheduleFileChange()
+            } else {
+                updateClock(at: Date())
+            }
             let pending = engine.snapshot.scheduleDocumentState?.github?.requiresRetry == true
             if engine.snapshot.scheduleDocumentState?.github?.initialMerge != nil {
                 scheduleSyncMessage = "发现另一份日程，请确认首次合并预览。两端任务尚未改动。"
@@ -488,16 +497,16 @@ extension V2AppStore {
                 } catch { scheduleSyncError = "本地日程已保留，但同步状态暂时无法保存。" }
             }
             if scheduleSyncError == nil { scheduleSyncError = error.localizedDescription }
-            refreshProjection(at: Date())
+            refreshCommittedChanges()
             V2UsageTrace.shared.record(.init(kind: .syncFailed, source: .sync, operationID: attempt?.id, duration: Date().timeIntervalSince(started)))
         }
     }
 
-    private static func scheduleSyncFailure(_ error: Error) -> V2ScheduleGitHubState.Failure {
+    static func scheduleSyncFailure(_ error: Error) -> V2ScheduleGitHubState.Failure {
         switch error {
         case V2GitHubScheduleError.unauthorized, V2GitHubScheduleError.missingCredential, is V2GitHubCredentialError: .authorization
         case V2GitHubScheduleError.conflict: .concurrentChange
-        case is V2ScheduleMarkdownError, is V2ScheduleMergeError: .invalidDocument
+        case V2GitHubScheduleError.tooLarge, is V2ScheduleMarkdownError, is V2ScheduleMergeError: .invalidDocument
         case is URLError: .network
         default: .other
         }

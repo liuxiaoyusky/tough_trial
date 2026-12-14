@@ -3,7 +3,37 @@ import ToughTrialV2Core
 import UniformTypeIdentifiers
 
 struct V2RootView: View {
-    @StateObject private var store: V2AppStore
+    @State private var store: V2AppStore?
+    @State private var pendingURLs: [URL] = []
+
+    var body: some View {
+        Group {
+            if let store {
+                V2WorkspaceContent(appStore: store, pendingURLs: $pendingURLs)
+            } else {
+                ProgressView("正在打开本地资料…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(V2Theme.page)
+                    .preferredColorScheme(.light)
+                    .task {
+                        let environment = ProcessInfo.processInfo.environment
+                        if environment["TOUGH_TRIAL_UI_TESTING"] == "1" {
+                            store = V2WorkspaceContent.makeUITestStore()
+                        } else if environment["TOUGH_TRIAL_UI_TEST_EMPTY"] == "1" {
+                            store = V2AppStore()
+                        } else {
+                            store = await V2AppStore.openWorkspace()
+                        }
+                    }
+            }
+        }
+        .onOpenURL { pendingURLs.append($0) }
+    }
+}
+
+private struct V2WorkspaceContent: View {
+    @ObservedObject private var store: V2AppStore
+    @Binding private var pendingURLs: [URL]
     @StateObject private var assistantStore: V2AssistantStore
     @ObservedObject private var plugins = V2PluginStore.shared
     @ObservedObject private var navigation = V2NavigationStore.shared
@@ -22,7 +52,7 @@ struct V2RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     private let recallDrawingStore: V2RecallDrawingStore
 
-    init() {
+    init(appStore: V2AppStore, pendingURLs: Binding<[URL]>) {
         let isUITesting =
             ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TESTING"] == "1"
         recallDrawingStore = isUITesting
@@ -34,33 +64,33 @@ struct V2RootView: View {
                     )
             )
             : V2RecallDrawingStore()
-        let appStore = isUITesting ? Self.makeUITestStore() : V2AppStore()
-        _store = StateObject(wrappedValue: appStore)
+        store = appStore
+        _pendingURLs = pendingURLs
         _assistantStore = StateObject(wrappedValue: V2AssistantStore(appStore: appStore))
     }
 
     var body: some View {
         ZStack {
             if store.zenSession == nil {
-                ZStack {
-                    V2TasksView(store: store, isWorkspaceVisible: selectedTab == .tasks)
-                        .opacity(selectedTab == .tasks ? 1 : 0).allowsHitTesting(selectedTab == .tasks)
-                        .accessibilityHidden(selectedTab != .tasks)
-                    if selectedTab != .tasks { rootContent }
+                VStack(spacing: 0) {
+                    if selectedTab != .transcription && selectedTab != .today {
+                        HStack { Spacer(); V2SyncStatusButton(store: store) }
+                            .padding(.horizontal, 16).background(V2Theme.page)
+                    }
+                    ZStack {
+                        V2TasksView(store: store, isWorkspaceVisible: selectedTab == .tasks)
+                            .opacity(selectedTab == .tasks ? 1 : 0).allowsHitTesting(selectedTab == .tasks)
+                            .accessibilityHidden(selectedTab != .tasks)
+                        if selectedTab != .tasks { rootContent }
+                    }
                 }
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        if selectedTab != .transcription && selectedTab != .today {
-                            HStack { Spacer(); V2SyncStatusButton(store: store) }
-                                .padding(.horizontal, 16).background(V2Theme.page)
-                        }
-                    }
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        V2BottomNavigationBar(
-                            navigation: navigation,
-                            availableIDs: availableNavigationIDs,
-                            selection: tabSelection
-                        )
-                    }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    V2BottomNavigationBar(
+                        navigation: navigation,
+                        availableIDs: availableNavigationIDs,
+                        selection: tabSelection
+                    )
+                }
             } else {
                 Color.clear
                     .accessibilityHidden(true)
@@ -101,7 +131,7 @@ struct V2RootView: View {
                 else { showHiddenTasks = true }
             }
         }
-        .onChange(of: financeNotifications.selectedPlanID) { _, id in
+        .onChange(of: financeNotifications.selectedPlanID, initial: true) { _, id in
             guard let id else { return }
             if plugins.enabled("finance") { financeDestination = store.engine.snapshot.capture.finance?.plans.first { $0.id == id } }
             else { showPlugins = true }
@@ -180,30 +210,36 @@ struct V2RootView: View {
             await financeNotifications.refresh(store.engine.snapshot.capture.finance?.plans ?? [])
             await store.runClock()
         }
-        .onOpenURL { url in
-            if store.clockAlarmService.handle(url) { return }
-            if let action = V2QuickCaptureAction(url: url) {
-                guard action != .ledger || plugins.enabled("ledger"), action != .task || plugins.enabled("tasks"), action != .note || plugins.enabled("capture") else { showPlugins = true; return }
-                store.closePlanAgent(); store.closeZen()
-                if !plugins.enabled("capture") {
-                    standaloneQuickAction = .init(action: action)
-                    return
-                }
-                quickCaptureRequest = .init(action: action)
-                if navigation.orderedTabs.contains(.capture) { selectedTab = .capture } else { showHiddenCapture = true }
-            } else if url.scheme == "toughtrial", url.host == "today" {
-                guard plugins.enabled("tasks") else { showPlugins = true; return }
-                store.closePlanAgent(); store.closeZen()
-                if navigation.orderedTabs.contains(.today) { selectedTab = .today } else { showHiddenToday = true }
-            } else if url.isFileURL {
-                let type = UTType(filenameExtension: url.pathExtension)
-                guard type?.conforms(to: .audio) == true || type?.conforms(to: .movie) == true else { return }
-                guard plugins.enabled("transcription") else { showPlugins = true; return }
-                store.closePlanAgent(); store.closeZen()
-                incomingTranscriptionURL = url
-                if navigation.orderedTabs.contains(.transcription) { selectedTab = .transcription }
-                else { standaloneModule = .transcription }
+        .onChange(of: pendingURLs, initial: true) { _, urls in
+            guard !urls.isEmpty else { return }
+            pendingURLs.removeAll()
+            urls.forEach(open)
+        }
+    }
+
+    private func open(_ url: URL) {
+        if store.clockAlarmService.handle(url) { return }
+        if let action = V2QuickCaptureAction(url: url) {
+            guard action != .ledger || plugins.enabled("ledger"), action != .task || plugins.enabled("tasks"), action != .note || plugins.enabled("capture") else { showPlugins = true; return }
+            store.closePlanAgent(); store.closeZen()
+            if !plugins.enabled("capture") {
+                standaloneQuickAction = .init(action: action)
+                return
             }
+            quickCaptureRequest = .init(action: action)
+            if navigation.orderedTabs.contains(.capture) { selectedTab = .capture } else { showHiddenCapture = true }
+        } else if url.scheme == "toughtrial", url.host == "today" {
+            guard plugins.enabled("tasks") else { showPlugins = true; return }
+            store.closePlanAgent(); store.closeZen()
+            if navigation.orderedTabs.contains(.today) { selectedTab = .today } else { showHiddenToday = true }
+        } else if url.isFileURL {
+            let type = UTType(filenameExtension: url.pathExtension)
+            guard type?.conforms(to: .audio) == true || type?.conforms(to: .movie) == true else { return }
+            guard plugins.enabled("transcription") else { showPlugins = true; return }
+            store.closePlanAgent(); store.closeZen()
+            incomingTranscriptionURL = url
+            if navigation.orderedTabs.contains(.transcription) { selectedTab = .transcription }
+            else { standaloneModule = .transcription }
         }
     }
 
@@ -325,7 +361,7 @@ struct V2RootView: View {
         )
     }
 
-    private static func makeUITestStore() -> V2AppStore {
+    static func makeUITestStore() -> V2AppStore {
 #if DEBUG
         if V2RecurringRulesUITestFixture.isEnabled { return V2RecurringRulesUITestFixture.makeStore() }
         if ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_TEST_TIME_CORRECTION"] == "1" {
@@ -439,7 +475,7 @@ struct V2RootView: View {
             let file = directory.appendingPathComponent("日程.md")
             let snapshotStore = V2JSONSnapshotStore(fileURL: snapshotURL)
             let mode = ProcessInfo.processInfo.environment["TOUGH_TRIAL_UI_FILE_MODE"]
-            if mode == "seed" {
+            if mode == "seed" || mode == "missing" {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let engine = V2Engine(store: snapshotStore)
                 _ = try engine.createTask(title: "文件原始任务")
@@ -451,6 +487,7 @@ struct V2RootView: View {
                 var edited = document
                 edited.tasks[0].title = "电脑修改后的任务"
                 try Data(V2ScheduleMarkdown.encode(edited).utf8).write(to: file, options: .atomic)
+                if mode == "missing" { try FileManager.default.removeItem(at: file) }
             } else if mode == "readback" {
                 // Keep the written Markdown, but remove all local changes made by the test.
                 try snapshotStore.save(V2JSONSnapshotStore(fileURL: baselineURL).load())

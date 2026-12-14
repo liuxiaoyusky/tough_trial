@@ -50,6 +50,10 @@ enum V2SyncStatusUITestFixture {
                 try engine.acceptScheduleSync(.conflict(.init(base: base, local: attempt.local, remote: remote,
                     remoteSHA: "remote", conflicts: merged.conflicts)), attempt: attempt)
             }
+            if mode == "oversized" {
+                let attempt = try engine.beginScheduleSync()
+                try engine.failScheduleSync(attempt, failure: V2AppStore.scheduleSyncFailure(V2GitHubScheduleError.tooLarge))
+            }
         }
         let state = engine.snapshot.scheduleDocumentState!
         try engine.setScheduleAutomaticSync(false)

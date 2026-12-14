@@ -158,6 +158,14 @@ final class V2ScheduleConflictTests: XCTestCase {
         XCTAssertTrue(eligible(after: 30), "An attempted connection may retry after backoff")
         github.lastFailure = .authorization
         XCTAssertFalse(eligible(after: 100), "Invalid credentials require correction")
+        github.lastFailure = V2AppStore.scheduleSyncFailure(V2GitHubScheduleError.tooLarge)
+        XCTAssertEqual(github.lastFailure, .invalidDocument)
+        func unexpectedRead() -> V2ScheduleDocument {
+            XCTFail("Blocked sync should not rebuild the entire schedule")
+            return document
+        }
+        XCTAssertFalse(V2AppStore.shouldAutomaticallySync(github, document: unexpectedRead(),
+            lastCheckedAt: .distantPast, now: now, isBusy: false, needsConfirmation: false))
         github.lastFailure = nil
         github.lastSyncedAt = now
         github.baseline = document
