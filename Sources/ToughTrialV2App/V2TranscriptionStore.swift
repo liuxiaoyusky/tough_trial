@@ -26,7 +26,7 @@ final class V2TranscriptionStore: ObservableObject {
     }()
 
     /// Read the saved snapshot without the constructor's restart recovery or any writes.
-    static func readRecords(directory: URL) throws -> [V2TranscriptionRecord] {
+    nonisolated static func readRecords(directory: URL) throws -> [V2TranscriptionRecord] {
         do {
             return try JSONDecoder().decode([V2TranscriptionRecord].self,
                 from: Data(contentsOf: directory.appendingPathComponent("records.json")))

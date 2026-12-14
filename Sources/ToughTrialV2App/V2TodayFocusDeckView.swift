@@ -20,18 +20,44 @@ struct V2TodayFocusDeckView: View {
     @State private var restTitle = ""
     @State private var material: V2MaterialDestination?
     @State private var issue: String?
-    @State private var transcriptions: [V2TranscriptionRecord] = []
+    @State private var deck: Deck?
     @State private var locatedOutsidePool = false
     private let catalog = V2PixelCompanionCatalog.shared
 
     private var snapshot: V2AppSnapshot { store.engine.snapshot }
     private var preferences: V2FocusDeckPreferences { store.focusPreferences }
-    private var pool: [V2FocusCard] {
-        switch mode {
+    private struct Request: Equatable, Sendable {
+        let revision: UInt64
+        let filter: V2FocusCardMixFilter
+        let transcriptionDirectory: URL?
+    }
+
+    private struct Deck: Sendable {
+        let request: Request
+        let cards: [V2FocusCard]
+        let message: String?
+        let transcriptions: [V2TranscriptionRecord]
+    }
+
+    private var request: Request {
+        Request(revision: store.engine.revision, filter: filter,
+                transcriptionDirectory: store.materialTranscriptionDirectory)
+    }
+
+    private var pool: [V2FocusCard] { deck?.cards ?? [] }
+    private var transcriptions: [V2TranscriptionRecord] { deck?.transcriptions ?? [] }
+
+    @concurrent
+    private static func load(_ request: Request, mode: V2FocusCardMode, snapshot: V2AppSnapshot,
+                             preferences: V2FocusDeckPreferences) async -> Deck {
+        let records = V2AppStore.materialTranscriptions(in: request.transcriptionDirectory)
+        let cards = switch mode {
         case .deep: V2FocusCardEngine.deepPool(in: snapshot, preferences: preferences)
-        case .light: V2FocusCardEngine.lightPool(mixFilter: filter, in: snapshot, preferences: preferences, transcriptions: transcriptions)
+        case .light: V2FocusCardEngine.lightPool(mixFilter: request.filter, in: snapshot, preferences: preferences, transcriptions: records)
         case .rest: V2FocusCardEngine.restPool(preferences: preferences)
         }
+        let message = mode == .rest ? nil : V2FocusCardEngine.validateFocusThemes(preferences.focusThemeIDs, in: snapshot.tasks).message
+        return Deck(request: request, cards: cards, message: message, transcriptions: records)
     }
 
     var body: some View {
@@ -43,9 +69,10 @@ struct V2TodayFocusDeckView: View {
                     Text("只抽新内容").tag(V2FocusCardMixFilter.materialsOnly)
                 }.pickerStyle(.segmented).accessibilityIdentifier("today.focus.filter")
             }
-            if let card {
-                if mode != .rest,
-                   let message = V2FocusCardEngine.validateFocusThemes(preferences.focusThemeIDs, in: snapshot.tasks).message {
+            if deck?.request != request {
+                ProgressView("正在整理卡片…").frame(maxWidth: .infinity, minHeight: 140)
+            } else if let card {
+                if let message = deck?.message {
                     Text(message).font(.footnote).foregroundStyle(V2Theme.secondary)
                 }
                 paper(card).id(card.id)
@@ -57,7 +84,7 @@ struct V2TodayFocusDeckView: View {
                 }
             } else {
                 Text("这个范围暂时没有卡片。").font(.headline)
-                if let message = V2FocusCardEngine.validateFocusThemes(preferences.focusThemeIDs, in: snapshot.tasks).message {
+                if let message = deck?.message {
                     Text(message).font(.subheadline).foregroundStyle(V2Theme.secondary)
                 }
                 Button("调整聚焦主题", action: onShowThemes).buttonStyle(.bordered)
@@ -72,20 +99,23 @@ struct V2TodayFocusDeckView: View {
             if let issue { Text(issue).font(.footnote).foregroundStyle(V2Theme.ColorRole.destructive) }
         }
         .foregroundStyle(V2Theme.ink)
-        .task(id: mode) {
-            transcriptions = store.materialTranscriptions()
-            filter = .all
-            if let target = store.focusCardDestination { locate(target) }
-            else { draw() }
+        .task(id: request) {
+            let result = await Self.load(request, mode: mode, snapshot: snapshot, preferences: preferences)
+            guard !Task.isCancelled, result.request == request else { return }
+            deck = result
+            if let target = store.focusCardDestination {
+                locate(target)
+            } else if let card, let current = result.cards.first(where: { $0.id == card.id }) {
+                self.card = current
+                locatedOutsidePool = false
+            } else if !locatedOutsidePool {
+                draw()
+            }
         }
         .onChange(of: store.focusCardDestination) { _, target in
-            guard let target, let task = store.engine.task(id: target),
+            guard deck?.request == request, let target, let task = store.engine.task(id: target),
                   mode == (task.energyLevel == .deep ? .deep : .light) else { return }
             locate(target)
-        }
-        .onChange(of: pool) { _, cards in
-            if let card, let current = cards.first(where: { $0.id == card.id }) { self.card = current; locatedOutsidePool = false }
-            else if !locatedOutsidePool { draw() }
         }
         .onChange(of: preferredID) { _, _ in if let card { apply(card) } }
         .onChange(of: reduceMotion) { _, active in if active { shuffleTask?.cancel(); shuffle = nil } }
@@ -100,6 +130,7 @@ struct V2TodayFocusDeckView: View {
             }
         }) {
             V2FocusSearchSheet(store: store, mode: mode, filter: filter, transcriptions: transcriptions) { selected, scope in
+                guard deck?.request == request else { return false }
                 if selected.kind == .material {
                     let eligible = scope == .library ? library.map(\.card) : pool
                     guard eligible.contains(where: { $0.id == selected.id }) else { return false }
@@ -174,6 +205,7 @@ struct V2TodayFocusDeckView: View {
 
     private func activate(_ selected: V2FocusCard, scope: V2FocusCardSearchScope) -> Bool {
         issue = nil
+        guard deck?.request == request else { return false }
         let eligible = scope == .library ? library.map(\.card) : pool
         guard eligible.contains(where: { $0.id == selected.id }) ||
               (selected.kind == .task && store.engine.openExecutionSegments().first?.taskID == selected.targetID) else {
@@ -256,6 +288,7 @@ struct V2TodayFocusDeckView: View {
     private func cardText(_ card: V2FocusCard) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(card.title).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("today.focus.card.title")
             if let firstStep = card.firstStep {
                 Text("最小第一步").font(.caption.weight(.semibold)).foregroundStyle(V2Theme.secondary)
                 Text(firstStep).font(.body)
@@ -352,9 +385,25 @@ private struct V2FocusSearchSheet: View {
     @State private var scope = V2FocusCardSearchScope.currentPool
     @State private var issue: String?
 
+    private struct Search: Equatable, Sendable {
+        let query: String
+        let scope: V2FocusCardSearchScope
+        let revision: UInt64
+    }
+    @State private var completed: Search?
+    @State private var matches: [V2FocusCardSearchResult] = []
+
+    private var search: Search { Search(query: query, scope: scope, revision: store.engine.revision) }
+
+    @concurrent
+    private static func results(for input: Search, mode: V2FocusCardMode, filter: V2FocusCardMixFilter,
+                                snapshot: V2AppSnapshot, preferences: V2FocusDeckPreferences,
+                                transcriptions: [V2TranscriptionRecord]) async -> [V2FocusCardSearchResult] {
+        V2FocusCardEngine.search(query: input.query, scope: input.scope, mode: mode, mixFilter: filter,
+                                in: snapshot, preferences: preferences, transcriptions: transcriptions)
+    }
+
     var body: some View {
-        let results = V2FocusCardEngine.search(query: query, scope: scope, mode: mode, mixFilter: filter,
-            in: store.engine.snapshot, preferences: store.focusPreferences, transcriptions: transcriptions)
         V2FocusModal(title: "搜索与浏览") {
             VStack(alignment: .leading, spacing: 12) {
                 Picker("搜索范围", selection: $scope) {
@@ -362,11 +411,17 @@ private struct V2FocusSearchSheet: View {
                     Text("全部任务与资料").tag(V2FocusCardSearchScope.library)
                 }.pickerStyle(.segmented)
                 TextField("搜索标题或内容", text: $query).textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("today.focus.search.query")
                 if let issue { Text(issue).font(.footnote).foregroundStyle(V2Theme.ColorRole.destructive) }
-                if results.isEmpty { Text("没有匹配结果。可以更换关键词或搜索范围。").foregroundStyle(V2Theme.secondary) }
+                if completed != search {
+                    ProgressView("正在查找…")
+                } else if matches.isEmpty {
+                    Text("没有匹配结果。可以更换关键词或搜索范围。").foregroundStyle(V2Theme.secondary)
+                }
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(results) { result in
+                    ForEach(completed == search ? matches : []) { result in
                         Button {
+                            guard completed == search else { return }
                             if onSelect(result.card, scope) { dismiss() }
                             else { issue = store.errorMessage ?? "这张卡已变化，请重新选择。" }
                         } label: {
@@ -385,6 +440,16 @@ private struct V2FocusSearchSheet: View {
                     }
                 }
             }
+        }
+        .task(id: search) {
+            let input = search
+            if !input.query.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+            guard !Task.isCancelled else { return }
+            let results = await Self.results(for: input, mode: mode, filter: filter, snapshot: store.engine.snapshot,
+                                             preferences: store.focusPreferences, transcriptions: transcriptions)
+            guard !Task.isCancelled, input == search else { return }
+            matches = results
+            completed = input
         }
     }
 }

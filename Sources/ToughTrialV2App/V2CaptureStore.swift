@@ -587,10 +587,19 @@ final class V2CaptureStore: ObservableObject {
 }
 
 extension V2AppStore {
-    func materialTranscriptions() -> [V2TranscriptionRecord] {
+    var materialTranscriptionDirectory: URL? {
         guard engine.moduleRuntime.availability("core.transcription").isActive,
-              V2PluginStore.shared.enabled("transcription") else { return [] }
-        return (try? V2TranscriptionStore.readRecords(directory: transcriptionDirectory))?
+              V2PluginStore.shared.enabled("transcription") else { return nil }
+        return transcriptionDirectory
+    }
+
+    func materialTranscriptions() -> [V2TranscriptionRecord] {
+        Self.materialTranscriptions(in: materialTranscriptionDirectory)
+    }
+
+    nonisolated static func materialTranscriptions(in directory: URL?) -> [V2TranscriptionRecord] {
+        guard let directory else { return [] }
+        return (try? V2TranscriptionStore.readRecords(directory: directory))?
             .filter { $0.status == .complete && !$0.transcript.isEmpty } ?? []
     }
 }

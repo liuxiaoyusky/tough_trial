@@ -67,6 +67,7 @@ struct V2TodayView: View {
                             V2TodayFocusDeckView(store: store, mode: focusMode, onStartTask: {
                                 self.focusMode = nil
                             }, onShowThemes: { showThemes = true }, onShowGallery: { showCompanions = true })
+                            .id(focusMode)
                         } else {
                             V2TodayHeader { isPlanRemindersPresented = true }
                             focusControls
