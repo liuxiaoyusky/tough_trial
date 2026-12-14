@@ -68,7 +68,7 @@ public extension V2Engine {
             throw V2EngineError.invalidScheduleOperation("proposal summary is blank")
         }
 
-        return try commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") { snapshot in
+        return try commitEdits(modules: ["core.tasks"], commandID: "core.tasks.schedule") { snapshot, edits in
             if let expectedSnapshot {
                 try Self.validateExpectedSnapshot(
                     expectedSnapshot,
@@ -85,6 +85,7 @@ public extension V2Engine {
                 try Self.apply(
                     operation,
                     to: &snapshot,
+                    edits: edits,
                     aliases: &aliases,
                     touched: &touched,
                     at: date,
@@ -127,7 +128,7 @@ public extension V2Engine {
             throw V2EngineError.scheduleReceiptNotFound(id)
         }
 
-        return try commit(modules: ["core.tasks"], commandID: "core.tasks.undoSchedule") { snapshot in
+        return try commitEdits(modules: ["core.tasks"], commandID: "core.tasks.undoSchedule") { snapshot, edits in
             guard let receiptIndex = snapshot.scheduleReceipts.firstIndex(where: { $0.id == id }) else {
                 throw V2EngineError.scheduleReceiptNotFound(id)
             }
@@ -139,7 +140,7 @@ public extension V2Engine {
             }
 
             let receipt = snapshot.scheduleReceipts[receiptIndex]
-            snapshot = try self.restoredSnapshot(for: receipt)
+            snapshot = try self.restoredSnapshot(for: receipt, edits: edits)
             snapshot.scheduleReceipts[receiptIndex].undoneAt = date
             return snapshot.scheduleReceipts[receiptIndex]
         }
@@ -240,6 +241,7 @@ private extension V2Engine {
     static func apply(
         _ operation: V2ScheduleOperation,
         to snapshot: inout V2AppSnapshot,
+        edits: V2SnapshotEdits,
         aliases: inout [String: String],
         touched: inout TouchedEntities,
         at date: Date,
@@ -250,6 +252,7 @@ private extension V2Engine {
             try createTask(
                 operation,
                 in: &snapshot,
+                edits: edits,
                 aliases: &aliases,
                 touched: &touched,
                 at: date
@@ -337,6 +340,7 @@ private extension V2Engine {
     static func createTask(
         _ operation: V2ScheduleOperation,
         in snapshot: inout V2AppSnapshot,
+        edits: V2SnapshotEdits,
         aliases: inout [String: String],
         touched: inout TouchedEntities,
         at date: Date
@@ -382,7 +386,7 @@ private extension V2Engine {
             createdAt: date,
             updatedAt: date
         )
-        snapshot.tasks.append(task)
+        edits.tasks.append(task, to: &snapshot.tasks)
         if let localID = operation.localID {
             aliases[localID] = task.id
         }
@@ -690,7 +694,7 @@ private extension V2Engine {
         return result
     }
 
-    func restoredSnapshot(for receipt: V2ScheduleReceipt) throws -> V2AppSnapshot {
+    func restoredSnapshot(for receipt: V2ScheduleReceipt, edits: V2SnapshotEdits = .init()) throws -> V2AppSnapshot {
         let positions = schedulePositions
         if let changes = receipt.executionChanges, !changes.isEmpty {
             let executions = changes.count > 1 ? snapshot.executionSegments.firstIndicesByID : nil
@@ -729,8 +733,10 @@ private extension V2Engine {
         // its child is one transaction, so the current child reference is intentional.
         var candidate = snapshot
         // Completion undo leaves finalized execution history in place.
-        let tasks = Self.restore(taskChanges, in: &candidate.tasks, before: \.beforeTask, positions: positions.tasks)
-        let plans = Self.restore(planChanges, in: &candidate.planItems, before: \.beforePlanItem, positions: positions.plans)
+        let tasks = Self.restore(taskChanges, in: &candidate.tasks, edits: edits.tasks,
+                                 before: \.beforeTask, positions: positions.tasks)
+        let plans = Self.restore(planChanges, in: &candidate.planItems, edits: edits.plans,
+                                 before: \.beforePlanItem, positions: positions.plans)
         // The full reference check below catches missing IDs. A legacy receipt can
         // remove and reintroduce an ID, so check those references explicitly.
         let removedTaskIDs = Set(taskChanges.compactMap {
@@ -948,14 +954,15 @@ private extension V2Engine {
     }
 
     static func restore<Entity: Identifiable>(
-        _ changes: [V2ScheduleChange], in entities: inout [Entity], before: KeyPath<V2ScheduleChange, Entity?>,
+        _ changes: [V2ScheduleChange], in entities: inout [Entity], edits: V2SnapshotEdits.Rows<Entity>,
+        before: KeyPath<V2ScheduleChange, Entity?>,
         positions: [String: Int]
     ) -> [String: Int] where Entity.ID == String {
         var indices = positions
         // Undoing a single append leaves all the other offsets intact.
         if changes.count == 1, let change = changes.first, change[keyPath: before] == nil,
            !entities.isEmpty, positions[change.entityID] == entities.count - 1 {
-            entities.removeLast()
+            edits.removeLast(from: &entities)
             indices.removeValue(forKey: change.entityID)
             return indices
         }
@@ -974,10 +981,10 @@ private extension V2Engine {
                 indices = entities.firstIndicesByID
             }
             if let index = indices[id] {
-                entities[index] = entity
+                edits.update(&entities, at: index) { $0 = entity }
             } else {
                 indices[id] = entities.count
-                entities.append(entity)
+                edits.append(entity, to: &entities)
             }
             if entity.id != id { indices = entities.firstIndicesByID }
         }

@@ -435,7 +435,7 @@ public extension V2Engine {
             return existing
         }
         let summary = repeating ? "完成一次，长出一片叶子" : (completed ? "完成任务" : "恢复未完成")
-        return try commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") { next in
+        return try commitEdits(modules: ["core.tasks"], commandID: "core.tasks.schedule") { next, edits in
             guard self.revision == version else { throw V2GrowthError.changed }
             if unchanged {
                 return try Self.recordGrowthChange(in: &next, summary: summary, requestPrefix: prefix, at: date,
@@ -466,7 +466,7 @@ public extension V2Engine {
                 let result = staged.snapshot.executionSegments
                 for (i, position) in indices.enumerated() where input.executionSegments[i].endAt == nil && result[i].endAt != nil {
                     executions.append(.init(before: input.executionSegments[i], after: result[i]))
-                    next.executionSegments[position] = result[i]
+                    edits.executions.update(&next.executionSegments, at: position) { $0 = result[i] }
                     input.executionSegments[i] = result[i]
                 }
                 if result.count > indices.count {
@@ -491,7 +491,7 @@ public extension V2Engine {
             // positions can change. Build the receipt in the original array order.
             var changes: [V2ScheduleChange] = []
             if updated != original {
-                next.tasks[taskIndex] = updated
+                edits.tasks.update(&next.tasks, at: taskIndex) { $0 = updated }
                 changes.append(.init(taskID: original.id, before: original, after: updated))
             }
             if repeating {
@@ -501,13 +501,13 @@ public extension V2Engine {
                     createdAt: date, updatedAt: date, completedAt: date,
                     growth: .init(order: (leaves.map { $0.growth?.order ?? 0 }.max() ?? -1) + 1,
                         colorKey: original.growth?.colorKey ?? original.id, completedActionID: original.id))
-                next.tasks.append(leaf)
+                edits.tasks.append(leaf, to: &next.tasks)
                 changes.append(.init(taskID: leaf.id, before: nil, after: leaf))
             }
             let status: V2PlanItem.Status = completed && !repeating ? .completed : .planned
             for index in plans where next.planItems[index].status != status {
                 let before = next.planItems[index]
-                next.planItems[index].status = status
+                edits.plans.update(&next.planItems, at: index) { $0.status = status }
                 changes.append(.init(planItemID: before.id, before: before, after: next.planItems[index]))
             }
             return try Self.recordGrowthChange(in: &next, summary: summary, requestPrefix: prefix, at: date,

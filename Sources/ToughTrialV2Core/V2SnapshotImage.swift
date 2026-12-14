@@ -1,5 +1,55 @@
 import Foundation
 
+/// A receipt for array edits within a single transaction. Retain both endpoints
+/// so an untracked write before, between or after edits forces a full comparison.
+struct V2SnapshotEdits {
+    let tasks = Rows<V2Task>()
+    let plans = Rows<V2PlanItem>()
+    let executions = Rows<V2ExecutionSegment>()
+
+    final class Rows<Row> {
+        private var original: [Row]?
+        private var result: [Row]?
+        private var changed = IndexSet()
+
+        private func begin(_ rows: [Row], at index: Int) {
+            if result?.sharesStorage(with: rows) != true {
+                original = rows
+                changed.removeAll()
+            }
+            // Let Swift keep the same buffer for consecutive edits.
+            result = nil
+            changed.insert(index)
+        }
+
+        func update(_ rows: inout [Row], at index: Int, _ edit: (inout Row) -> Void) {
+            var row = rows[index]
+            edit(&row)
+            begin(rows, at: index)
+            rows[index] = row
+            result = rows
+        }
+
+        func append(_ row: Row, to rows: inout [Row]) {
+            begin(rows, at: rows.count)
+            rows.append(row)
+            result = rows
+        }
+
+        func removeLast(from rows: inout [Row]) {
+            begin(rows, at: rows.count - 1)
+            rows.removeLast()
+            result = rows
+        }
+
+        func changedIndices(from prior: [Row]?, to rows: [Row]) -> IndexSet? {
+            guard let prior, original?.sharesStorage(with: prior) == true,
+                  result?.sharesStorage(with: rows) == true else { return nil }
+            return changed
+        }
+    }
+}
+
 /// An immutable, complete JSON file. Retaining blocks across commits lets the writer
 /// clone a common prefix without ever changing the file readers are using.
 struct V2SnapshotImage: Sendable {
@@ -30,6 +80,18 @@ struct V2SnapshotImage: Sendable {
         decoder.dateDecodingStrategy = .secondsSince1970
         if let paged = try? readPages(data, decoder: decoder) { return paged }
         return try readWhole(data, decoder: decoder)
+    }
+
+    /// Prepare missing pages off the main actor when opening an older file.
+    /// Keep the original blocks for file comparisons and never re-encode schedule history here.
+    mutating func prepareForFirstEdit() {
+        guard !blocks.isEmpty else { return }
+        let editable = V2AppSnapshot(tasks: snapshot.tasks, planItems: snapshot.planItems,
+                                     executionSegments: snapshot.executionSegments,
+                                     scheduleReceipts: snapshot.scheduleReceipts,
+                                     capture: snapshot.capture, captureSyncState: snapshot.captureSyncState)
+        guard let prepared = try? Self(editable, reusing: self) else { return }
+        fields.merge(prepared.fields) { stored, _ in stored }
     }
 
     // Line breaks are ordinary JSON whitespace. Never assume that an arbitrary
@@ -127,7 +189,7 @@ struct V2SnapshotImage: Sendable {
     private static let scheduleStart = "{\"scheduleDocumentState\":"
     private static let scheduleEnd = ",\n\"capture\":"
 
-    init(_ value: V2AppSnapshot, reusing previous: Self?) throws {
+    init(_ value: V2AppSnapshot, reusing previous: Self?, edits: V2SnapshotEdits? = nil) throws {
         guard value.schemaVersion == V2AppSnapshot.currentSchemaVersion else {
             throw V2SnapshotStoreError.unsupportedSchema(value.schemaVersion)
         }
@@ -153,19 +215,19 @@ struct V2SnapshotImage: Sendable {
 
         // Join slices of encoded arrays, keeping their order, including any repeated IDs.
         func array<T: Encodable & Equatable>(
-            _ name: String, _ values: [T], _ prior: [T]?, key: (Int) -> Key,
+            _ name: String, _ values: [T], _ prior: [T]?, key: (Int) -> Key, edits: V2SnapshotEdits.Rows<T>? = nil,
             matches: (ArraySlice<T>, ArraySlice<T>) -> Bool = { $0.elementsEqual($1) }
         ) throws {
             literal("\n\"\(name)\":[")
             let width = Self.pageSize
-            // A shared, immutable Swift array needs no scan. For distinct storage
-            // compare each page exactly once, even when the last row was edited.
             let shared = prior?.sharesStorage(with: values) ?? false
+            let changed = edits?.changedIndices(from: prior, to: values)
             for start in stride(from: 0, to: values.count, by: width) {
                 let range = start..<min(start + width, values.count)
                 if start > 0 { literal(",\n") }
                 try field(key(start), unchanged: shared || (prior.map {
-                    min(start + width, $0.count) == range.upperBound && matches($0[range], values[range])
+                    min(start + width, $0.count) == range.upperBound
+                        && (changed.map { !$0.intersects(integersIn: range) } ?? matches($0[range], values[range]))
                 } ?? false)) {
                     let bytes = try encoder.encode(Array(values[range]))
                     return Data(bytes.dropFirst().dropLast())
@@ -214,11 +276,11 @@ struct V2SnapshotImage: Sendable {
             try field(.captureSync, unchanged: sync == old?.captureSyncState) { try encoder.encode(sync) }
             literal(",")
         }
-        try array("executionSegments", value.executionSegments, old?.executionSegments, key: Key.executions)
-        try array("planItems", value.planItems, old?.planItems, key: Key.plans) {
+        try array("executionSegments", value.executionSegments, old?.executionSegments, key: Key.executions, edits: edits?.executions)
+        try array("planItems", value.planItems, old?.planItems, key: Key.plans, edits: edits?.plans) {
             $0.elementsEqual($1, by: V2PlanItem.sameStoredValue)
         }
-        try array("tasks", value.tasks, old?.tasks, key: Key.tasks)
+        try array("tasks", value.tasks, old?.tasks, key: Key.tasks, edits: edits?.tasks)
         try array("scheduleReceipts", value.scheduleReceipts, old?.scheduleReceipts, key: Key.receipts)
         literal("\n\n")
         blocks.append(Block(Data(try encoder.encode(V2AppSnapshot.RemainingFields(snapshot: value)).dropFirst())))

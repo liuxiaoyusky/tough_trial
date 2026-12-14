@@ -62,7 +62,7 @@ public struct V2JSONSnapshotStore: Sendable {
 
 extension V2JSONSnapshotStore {
     struct SavedFile: Sendable {
-        let image: V2SnapshotImage
+        var image: V2SnapshotImage
         fileprivate let stamp: Stamp?
     }
 

@@ -39,10 +39,11 @@ public final class V2Engine {
     public private(set) var snapshot: V2AppSnapshot
 
     private func saveAndPublish(
-        _ next: V2AppSnapshot, tasksOrPlansChanged: Bool, prepared: V2SnapshotImage? = nil
+        _ next: V2AppSnapshot, tasksOrPlansChanged: Bool, prepared: V2SnapshotImage? = nil,
+        edits: V2SnapshotEdits? = nil
     ) throws {
         let priorImage = savedFile?.image
-        try save(next, prepared: prepared)
+        try save(next, prepared: prepared, edits: edits)
         revision &+= 1
         // A sync can replace only the baseline. Its result is independent of workspaceRevision.
         scheduleChanges = nil
@@ -81,7 +82,9 @@ public final class V2Engine {
         }
         // Receipts, outbox acknowledgements and sync bookkeeping are commits,
         // but they do not change the task, timer or schedule projection.
-        let executionChanged = snapshot.executionSegments != next.executionSegments
+        // Stopping the current timer usually changes the final segment.
+        let executionChanged = snapshot.executionSegments.last != next.executionSegments.last
+            || snapshot.executionSegments != next.executionSegments
         if positions == nil || !samePlanRows || executionChanged {
             undoLinksValidated = false
         }
@@ -354,6 +357,8 @@ public final class V2Engine {
     public static func open(from store: V2JSONSnapshotStore) async throws -> sending V2Engine {
         try Task.checkCancellation()
         let engine = try load(from: store)
+        try Task.checkCancellation()
+        engine.savedFile?.image.prepareForFirstEdit()
         try Task.checkCancellation()
         let now = Date()
         _ = engine.todayPresentation(date: now, now: now, calendar: .current)
@@ -784,7 +789,7 @@ public final class V2Engine {
             throw V2EngineError.taskCompleted(taskID!)
         }
         let createdFromPlanItemID = dailyPlan?.id ?? createdFromPlanItemID
-        return try commitTimer("core.tasks.startExecution") { snapshot in
+        return try commitTimer("core.tasks.startExecution") { snapshot, edits in
             if let createdFromPlanItemID {
                 let planItem = try self.executionPlan(id: createdFromPlanItemID)
                 guard planItem.taskID == taskID else {
@@ -812,13 +817,14 @@ public final class V2Engine {
                 createdFromPlanItemID: createdFromPlanItemID,
                 note: note
             )
-            snapshot.executionSegments.reserveCapacity(snapshot.executionSegments.count + 1)
-            if let current { try Self.pauseOpenExecution(in: &snapshot, at: date, index: current.index) }
-            snapshot.executionSegments.append(segment)
+            if let current { try Self.pauseOpenExecution(in: &snapshot, at: date, index: current.index, edits: edits) }
+            edits.executions.append(segment, to: &snapshot.executionSegments)
 
             if let linkedTaskIndex, dailyPlan == nil {
-                snapshot.tasks[linkedTaskIndex].status = .active
-                snapshot.tasks[linkedTaskIndex].updatedAt = date
+                edits.tasks.update(&snapshot.tasks, at: linkedTaskIndex) {
+                    $0.status = .active
+                    $0.updatedAt = date
+                }
             }
             return segment
         }
@@ -863,7 +869,7 @@ public final class V2Engine {
         after segmentID: String,
         at date: Date = Date()
     ) throws -> V2ExecutionSegment {
-        try commitTimer("core.tasks.resumeExecution") { snapshot in
+        try commitTimer("core.tasks.resumeExecution") { snapshot, edits in
             let previous = snapshot.executionSegments[try self.executionIndex(id: segmentID)]
             if let id = previous.taskID { try self.requireUnambiguousTaskID(id) }
             let current = try self.singleRunningExecution()
@@ -894,12 +900,13 @@ public final class V2Engine {
                 createdFromPlanItemID: previous.createdFromPlanItemID,
                 note: previous.note
             )
-            snapshot.executionSegments.reserveCapacity(snapshot.executionSegments.count + 1)
-            if let current { try Self.pauseOpenExecution(in: &snapshot, at: date, index: current.index) }
-            snapshot.executionSegments.append(segment)
+            if let current { try Self.pauseOpenExecution(in: &snapshot, at: date, index: current.index, edits: edits) }
+            edits.executions.append(segment, to: &snapshot.executionSegments)
             if let taskIndex, !snapshot.recurringRules.contains(where: { $0.taskID == snapshot.tasks[taskIndex].id }) {
-                snapshot.tasks[taskIndex].status = .active
-                snapshot.tasks[taskIndex].updatedAt = date
+                edits.tasks.update(&snapshot.tasks, at: taskIndex) {
+                    $0.status = .active
+                    $0.updatedAt = date
+                }
             }
             return segment
         }
@@ -920,7 +927,7 @@ public final class V2Engine {
     }
 
     public func stopExecutionSession(sessionID: String, at date: Date = Date()) throws {
-        try commitTimer("core.tasks.stopExecution") { snapshot in
+        try commitTimer("core.tasks.stopExecution") { snapshot, edits in
             guard let index = self.dayExecutions?.latest[sessionID]?.index ?? snapshot.executionSegments.indices
                 .filter({ snapshot.executionSegments[$0].logicalSessionID == sessionID })
                 .max(by: {
@@ -933,7 +940,7 @@ public final class V2Engine {
                 guard date >= snapshot.executionSegments[index].startAt else {
                     throw V2EngineError.invalidSegmentEnd
                 }
-                snapshot.executionSegments[index].endAt = date
+                edits.executions.update(&snapshot.executionSegments, at: index) { $0.endAt = date }
             } else if snapshot.executionSegments[index].endReason != .paused {
                 throw V2EngineError.segmentAlreadyClosed(snapshot.executionSegments[index].id)
             }
@@ -945,7 +952,7 @@ public final class V2Engine {
                     taskID: previous.taskID, titleSnapshot: previous.titleSnapshot, startAt: date, endAt: date,
                     endReason: .stopped, source: previous.source, createdFromPlanItemID: previous.createdFromPlanItemID))
             } else {
-                snapshot.executionSegments[index].endReason = .stopped
+                edits.executions.update(&snapshot.executionSegments, at: index) { $0.endReason = .stopped }
             }
 
             if let taskID = snapshot.executionSegments[index].taskID,
@@ -953,8 +960,10 @@ public final class V2Engine {
                !snapshot.recurringRules.contains(where: { $0.taskID == taskID }),
                snapshot.tasks[taskIndex].status != .done,
                snapshot.tasks[taskIndex].status != .archived {
-                snapshot.tasks[taskIndex].status = .notStarted
-                snapshot.tasks[taskIndex].updatedAt = date
+                edits.tasks.update(&snapshot.tasks, at: taskIndex) {
+                    $0.status = .notStarted
+                    $0.updatedAt = date
+                }
             }
         }
     }
@@ -1016,9 +1025,9 @@ public final class V2Engine {
         try commitLock.withLock { try save(snapshot) }
     }
 
-    private func save(_ next: V2AppSnapshot, prepared: V2SnapshotImage? = nil) throws {
+    private func save(_ next: V2AppSnapshot, prepared: V2SnapshotImage? = nil, edits: V2SnapshotEdits? = nil) throws {
         guard let store else { return }
-        let image = try prepared ?? V2SnapshotImage(next, reusing: savedFile?.image)
+        let image = try prepared ?? V2SnapshotImage(next, reusing: savedFile?.image, edits: edits)
         // Reconciliation can change task status before the first disk write.
         savedFile = try store.commit(image, replacing: savedFile, expected: injectedBaseline ?? snapshot)
         injectedBaseline = nil
@@ -1240,7 +1249,7 @@ public final class V2Engine {
         endReason: V2ExecutionSegment.EndReason,
         taskStatus: V2Task.Status
     ) throws -> V2ExecutionSegment {
-        try commitTimer(endReason == .paused ? "core.tasks.pauseExecution" : "core.tasks.endExecution") { snapshot in
+        try commitTimer(endReason == .paused ? "core.tasks.pauseExecution" : "core.tasks.endExecution") { snapshot, edits in
             let segmentIndex = try self.executionIndex(id: segmentID)
             guard snapshot.executionSegments[segmentIndex].endAt == nil else {
                 throw V2EngineError.segmentAlreadyClosed(segmentID)
@@ -1249,16 +1258,20 @@ public final class V2Engine {
                 throw V2EngineError.invalidSegmentEnd
             }
 
-            snapshot.executionSegments[segmentIndex].endAt = date
-            snapshot.executionSegments[segmentIndex].endReason = endReason
+            edits.executions.update(&snapshot.executionSegments, at: segmentIndex) {
+                $0.endAt = date
+                $0.endReason = endReason
+            }
             let taskID = snapshot.executionSegments[segmentIndex].taskID
             if let taskID,
                let taskIndex = snapshot.tasks.firstIndex(where: { $0.id == taskID }),
                !snapshot.recurringRules.contains(where: { $0.taskID == taskID }),
                snapshot.tasks[taskIndex].status != .done,
                snapshot.tasks[taskIndex].status != .archived {
-                snapshot.tasks[taskIndex].status = taskStatus
-                snapshot.tasks[taskIndex].updatedAt = date
+                edits.tasks.update(&snapshot.tasks, at: taskIndex) {
+                    $0.status = taskStatus
+                    $0.updatedAt = date
+                }
             }
             return snapshot.executionSegments[segmentIndex]
         }
@@ -1293,16 +1306,25 @@ public final class V2Engine {
         commandID: String,
         _ mutation: (inout V2AppSnapshot) throws -> Result
     ) throws -> Result {
+        try commitEdits(modules: modules, commandID: commandID) { snapshot, _ in try mutation(&snapshot) }
+    }
+
+    @discardableResult
+    func commitEdits<Result>(
+        modules: [String], commandID: String,
+        _ mutation: (inout V2AppSnapshot, V2SnapshotEdits) throws -> Result
+    ) throws -> Result {
         commitLock.lock(); defer { commitLock.unlock() }
         try moduleRuntime.requireCommand(commandID, modules: modules)
         guard let descriptor = moduleRuntime.commandDescriptor(commandID) else {
             throw V2ModuleRuntimeError.commandNotRegistered(commandID)
         }
         var next = snapshot
-        let result = try mutation(&next)
+        let edits = V2SnapshotEdits()
+        let result = try mutation(&next, edits)
         try moduleRuntime.requireCommand(commandID, modules: modules)
         let changed = V2OutboxPolicy.enqueueChanges(from: snapshot, into: &next, at: Date())
-        try saveAndPublish(next, tasksOrPlansChanged: changed)
+        try saveAndPublish(next, tasksOrPlansChanged: changed, edits: edits)
         onCommandCommitted?(descriptor)
         return result
     }
@@ -1564,13 +1586,13 @@ public final class V2Engine {
 
     private func commitTimer<Result>(
         _ commandID: String,
-        _ mutation: (inout V2AppSnapshot) throws -> Result
+        _ mutation: (inout V2AppSnapshot, V2SnapshotEdits) throws -> Result
     ) throws -> Result {
         commitLock.lock(); defer { commitLock.unlock() }
         let version = revision
         let count = snapshot.executionSegments.count
         var history = dayExecutions
-        let result = try commit(modules: ["core.tasks"], commandID: commandID, mutation)
+        let result = try commitEdits(modules: ["core.tasks"], commandID: commandID, mutation)
         // A commit callback can read or change the engine again. Never replace its view.
         guard revision == version &+ 1, dayExecutions == nil, let rows = history?.openRows else { return result }
         let segments = snapshot.executionSegments
@@ -1593,23 +1615,28 @@ public final class V2Engine {
         }
     }
 
-    private static func pauseOpenExecution(in snapshot: inout V2AppSnapshot, at date: Date, index: Int) throws {
+    private static func pauseOpenExecution(in snapshot: inout V2AppSnapshot, at date: Date, index: Int,
+                                           edits: V2SnapshotEdits) throws {
         guard date >= snapshot.executionSegments[index].startAt else { throw V2EngineError.invalidSegmentEnd }
-        snapshot.executionSegments[index].endAt = date
-        snapshot.executionSegments[index].endReason = .paused
+        edits.executions.update(&snapshot.executionSegments, at: index) {
+            $0.endAt = date
+            $0.endReason = .paused
+        }
         if let taskID = snapshot.executionSegments[index].taskID,
            let taskIndex = snapshot.tasks.firstIndex(where: { $0.id == taskID }),
            !snapshot.recurringRules.contains(where: { $0.taskID == taskID }),
            snapshot.tasks[taskIndex].status != .done && snapshot.tasks[taskIndex].status != .archived {
-            snapshot.tasks[taskIndex].status = .paused
-            snapshot.tasks[taskIndex].updatedAt = date
+            edits.tasks.update(&snapshot.tasks, at: taskIndex) {
+                $0.status = .paused
+                $0.updatedAt = date
+            }
         }
     }
 
     /// An explicit user decision closes conflicting live segments from now onward.
     /// Their earlier overlap remains intact for review in the time report.
     public func resolveRunningExecutions(keeping segmentID: String?, expectedOpenIDs: Set<String>, at date: Date = Date()) throws {
-        try commit(modules: ["core.tasks"], commandID: "core.tasks.resolveRunning") { snapshot in
+        try commitEdits(modules: ["core.tasks"], commandID: "core.tasks.resolveRunning") { snapshot, edits in
             let open = snapshot.executionSegments.filter { $0.endAt == nil }
             guard Set(open.map(\.id)) == expectedOpenIDs,
                   segmentID == nil || open.contains(where: { $0.id == segmentID }) else {
@@ -1621,7 +1648,7 @@ public final class V2Engine {
             }
             for i in snapshot.executionSegments.indices
                 where snapshot.executionSegments[i].endAt == nil && snapshot.executionSegments[i].id != segmentID {
-                try Self.pauseOpenExecution(in: &snapshot, at: date, index: i)
+                try Self.pauseOpenExecution(in: &snapshot, at: date, index: i, edits: edits)
             }
             if let kept = open.first(where: { $0.id == segmentID }),
                let index = snapshot.tasks.firstIndex(where: { $0.id == kept.taskID }),

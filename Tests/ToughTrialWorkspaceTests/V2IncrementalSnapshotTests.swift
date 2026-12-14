@@ -469,6 +469,115 @@ extension V2IncrementalSnapshotTests {
         XCTAssertEqual(read.data(), bytes, file: file, line: line)
     }
 
+    func testProposalAppendsAroundEditsToEarlierPagesAndUndoesAfterReopening() throws {
+        try store.save(sample())
+        let engine = try V2Engine.load(from: store)
+        let initial = engine.snapshot
+        let receipt = try engine.applyScheduleProposal(.init(summary: "新增并修改旧任务", operations: [
+            .init(kind: .createTask, title: "第一条新任务"),
+            .init(kind: .updateTask, targetID: "t0", title: "第一行改名"),
+            .init(kind: .createTask, title: "第二条新任务")
+        ]), requestID: "create-edit-create", at: date)
+        let saved = try readWholeFile()
+        XCTAssertEqual(saved.tasks.first?.title, "第一行改名")
+        XCTAssertEqual(saved.tasks.suffix(2).map(\.title), ["第一条新任务", "第二条新任务"])
+        XCTAssertEqual(saved.tasks, engine.snapshot.tasks)
+        let reopened = try V2Engine.load(from: store)
+        try reopened.undoScheduleReceipt(id: receipt.id, at: date)
+        XCTAssertEqual(try readWholeFile().tasks, initial.tasks)
+        XCTAssertEqual(try V2Engine.load(from: store).snapshot.tasks, initial.tasks)
+    }
+
+    func testExecutionChangesBeforeUnchangedLastSegmentRefreshTheWorkspace() throws {
+        try store.save(sample())
+        let engine = try V2Engine.load(from: store)
+        let last = engine.snapshot.executionSegments.last
+        let revision = engine.workspaceRevision
+        try engine.commit(modules: ["core.tasks"], commandID: "core.tasks.schedule") {
+            $0.executionSegments[0].note = "更正第一条"
+        }
+        XCTAssertEqual(engine.snapshot.executionSegments.last, last)
+        XCTAssertNotEqual(engine.workspaceRevision, revision)
+        XCTAssertEqual(try readWholeFile().executionSegments.first?.note, "更正第一条")
+    }
+
+    func testTrackedRowsPreserveSeparatePagesAndEditsToTheLastPartialPage() throws {
+        var initial = try sample()
+        initial.planItems = (0..<67).map { V2PlanItem(id: "p\($0)", date: date, title: "é") }
+        let previous = try V2SnapshotImage(initial, reusing: nil)
+        let edits = V2SnapshotEdits()
+        var next = initial
+        for i in [0, 31, 32, 96] {
+            edits.tasks.update(&next.tasks, at: i) { $0.note = "编辑 \(i)" }
+        }
+        edits.tasks.removeLast(from: &next.tasks)
+        var replacement = initial.tasks[96]
+        replacement.title = "替代最后一项"
+        edits.tasks.append(replacement, to: &next.tasks)
+        edits.plans.update(&next.planItems, at: 32) { $0.title = "e\u{301}" }
+        edits.executions.update(&next.executionSegments, at: 31) { $0.note = "保留本段备注" }
+        edits.executions.removeLast(from: &next.executionSegments)
+        XCTAssertEqual(edits.tasks.changedIndices(from: initial.tasks, to: next.tasks), IndexSet([0, 31, 32, 96]))
+        let image = try V2SnapshotImage(next, reusing: previous, edits: edits)
+        try verify(image, next)
+        let reopened = try V2SnapshotImage.read(image.data()).snapshot
+        XCTAssertEqual(Array(reopened.planItems[32].title.utf8), Array("e\u{301}".utf8))
+        XCTAssertEqual(reopened.tasks.last?.title, "替代最后一项")
+        XCTAssertEqual(reopened.executionSegments.count, 69)
+    }
+
+    func testUntrackedEditsBeforeBetweenOrAfterTrackedRowsInvalidateTheShortcut() throws {
+        let initial = try sample()
+        let previous = try V2SnapshotImage(initial, reusing: nil)
+        for outside in 0...2 {
+            let edits = V2SnapshotEdits()
+            var next = initial
+            for step in 0...2 {
+                if step == outside {
+                    next.tasks[66].note = "不能被旧页覆盖"
+                } else {
+                    edits.tasks.update(&next.tasks, at: step) { $0.title = "任务修改 \(step)" }
+                }
+            }
+            XCTAssertNil(edits.tasks.changedIndices(from: initial.tasks, to: next.tasks))
+            let image = try V2SnapshotImage(next, reusing: previous, edits: edits)
+            try verify(image, next)
+            XCTAssertEqual(try V2SnapshotImage.read(image.data()).snapshot.tasks[66].note, "不能被旧页覆盖")
+        }
+    }
+
+
+    @MainActor
+    func testPreparationKeepsOriginalBytesAndDetectsReplacementBeforeFirstEdit() async throws {
+        let initial = try sample()
+        try store.save(initial)
+        let raw = try Data(contentsOf: store.fileURL)
+        var original = try V2SnapshotImage.read(raw)
+        original.prepareForFirstEdit()
+        XCTAssertEqual(original.data(), raw)
+        XCTAssertTrue(original.matches(raw))
+        let edits = V2SnapshotEdits()
+        var next = original.snapshot
+        edits.tasks.update(&next.tasks, at: 96) { $0.note = "首次编辑" }
+        let first = try V2SnapshotImage(next, reusing: original, edits: edits)
+        try verify(first, next)
+        XCTAssertTrue(first.hasSameTaskIDs(as: original))
+        XCTAssertTrue(first.hasSamePlanSelection(as: original))
+        let engine = try await V2Engine.open(from: store)
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), raw)
+        XCTAssertEqual(engine.revision, 0)
+        var external = initial
+        external.tasks[1].note = "另一位写入者"
+        try store.save(external)
+        let replaced = try Data(contentsOf: store.fileURL)
+        XCTAssertThrowsError(try engine.updateTaskDocument(id: "t96", title: "改名", note: "", at: date)) {
+            XCTAssertEqual($0 as? V2SnapshotStoreError, .fileChanged)
+        }
+        XCTAssertEqual(engine.snapshot, initial)
+        XCTAssertEqual(engine.revision, 0)
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), replaced)
+    }
+
     func testPagesPreserveOrderDuplicatesShrinksAndOptionalFields() throws {
         var s = try sample()
         var previous = try V2SnapshotImage(s, reusing: nil)

@@ -109,7 +109,7 @@
       "label": "Mac 连续编辑界面",
       "binding": {
         "path": "Sources/ToughTrialMacApp/MacTaskWorkspaceView.swift",
-        "symbol": "MacTaskWorkspaceView.editor.get"
+        "symbol": "MacTaskEditor.body.get"
       }
     },
     {
@@ -145,7 +145,16 @@
       "label": "事务校验与原子保存入口",
       "binding": {
         "path": "Sources/ToughTrialV2Core/V2Engine.swift",
-        "symbol": "V2Engine.commit(modules:commandID:_:)"
+        "symbol": "V2Engine.commitEdits(modules:commandID:_:)"
+      }
+    },
+    {
+      "id": "code.engine.publish",
+      "type": "symbol",
+      "label": "写盘成功后更新内存与索引",
+      "binding": {
+        "path": "Sources/ToughTrialV2Core/V2Engine.swift",
+        "symbol": "V2Engine.saveAndPublish(_:tasksOrPlansChanged:prepared:edits:)"
       }
     },
     {
@@ -154,7 +163,7 @@
       "label": "准备本次快照与上次保存的文件版本",
       "binding": {
         "path": "Sources/ToughTrialV2Core/V2Engine.swift",
-        "symbol": "V2Engine.save(_:prepared:)"
+        "symbol": "V2Engine.save(_:prepared:edits:)"
       }
     },
     {
@@ -556,6 +565,13 @@
     },
     {
       "from": "code.engine.commit",
+      "to": "code.engine.publish",
+      "relation": "invokes",
+      "provenance": "source_review",
+      "evidence": "Sources/ToughTrialV2Core/V2Engine.swift"
+    },
+    {
+      "from": "code.engine.publish",
       "to": "code.engine.save",
       "relation": "invokes",
       "provenance": "source_review",
