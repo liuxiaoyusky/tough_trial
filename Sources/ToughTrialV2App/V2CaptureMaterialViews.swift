@@ -95,7 +95,7 @@ struct V2CaptureMaterialsView: View {
         .v2Sheet(isPresented: $adding) {
             V2MaterialIntake(store: store, nodes: appStore.focusThemeNodes, transcriptions: transcriptions)
         }
-        .v2Sheet(item: $destination) { V2MaterialWorkbenchSheet(appStore: appStore, destination: $0) }
+        .sheet(item: $destination) { V2MaterialWorkbenchSheet(appStore: appStore, destination: $0) }
     }
 
     private var themeFilter: some View {
@@ -203,15 +203,25 @@ struct V2MaterialWorkbenchSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            V2MaterialWorkbench(store: capture, appStore: appStore, destination: destination, onExit: { dismiss() })
-                .v2InlineNavigationTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
+        let page = V2MaterialWorkbench(store: capture, appStore: appStore, destination: destination, onExit: { dismiss() })
+        let done = Button("完成") { dismiss() }
+        Group {
+            #if os(macOS)
+            // Both columns have their own headings. A navigation bar covers them in a split view.
+            VStack(spacing: 0) {
+                page
+                Divider()
+                HStack { Spacer(); done.keyboardShortcut(.cancelAction) }.padding(20)
+            }
+            .frame(minWidth: 840, idealWidth: 1050, minHeight: 560, idealHeight: 740)
+            #else
+            NavigationStack {
+                page.v2InlineNavigationTitle()
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { done } }
+            }
+            #endif
         }
         .tint(V2Theme.blue).preferredColorScheme(.light)
-        #if os(macOS)
-        .frame(minWidth: 840, idealWidth: 1050, minHeight: 560, idealHeight: 740)
-        #endif
     }
 }
 
@@ -310,7 +320,10 @@ private struct V2MaterialWorkbench: View {
                     description: Text("请回到资料列表，或确认原资料库仍可用。"))
             }
         }
-        .background(V2Theme.page).navigationTitle(title)
+        .background(V2Theme.page)
+        #if !os(macOS)
+        .navigationTitle(title)
+        #endif
         .task(id: meta?.transcriptionID) {
             loadTranscript()
             if transcript != nil, let entry { markRead(entry) }
@@ -330,7 +343,7 @@ private struct V2MaterialWorkbench: View {
             player?.pause()
             discussion.finishPresentation()
         }
-        .v2Sheet(item: $browser) { page in
+        .sheet(item: $browser) { page in
             V2MaterialBrowserView(page: page) { if let entry { markRead(entry, openedURL: true) } }
         }
         .v2Sheet(item: $conversion) { request in
@@ -662,7 +675,7 @@ struct V2TaskMaterialSources: View {
                 }.buttonStyle(.borderless)
             }
         }
-        .v2Sheet(item: $destination) { V2MaterialWorkbenchSheet(appStore: store, destination: $0) }
+        .sheet(item: $destination) { V2MaterialWorkbenchSheet(appStore: store, destination: $0) }
     }
 }
 

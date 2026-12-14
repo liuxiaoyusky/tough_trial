@@ -140,7 +140,7 @@ struct V2TodayFocusDeckView: View {
                 return activate(selected, scope: scope)
             }
         }
-        .v2Sheet(item: $material) { item in
+        .sheet(item: $material) { item in
             V2MaterialWorkbenchSheet(appStore: store, destination: item)
         }
         .v2Sheet(isPresented: $showRestEditor) {

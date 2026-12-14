@@ -106,4 +106,54 @@ final class V2FocusDeckUITests: XCTestCase {
         XCTAssertFalse(pause.exists)
         XCTAssertEqual(daily.value as? String, "未完成")
     }
+
+    #if os(macOS)
+    func testMaterialReaderKeepsBothColumnsAndActionsInsideSheet() {
+        continueAfterFailure = false
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        app.launchEnvironment["TOUGH_TRIAL_UI_TESTING"] = "1"
+        app.launchEnvironment["TOUGH_TRIAL_MAC_DATA_DIR"] = directory.path
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        press(app.buttons["mac.nav.more.更多"])
+        press(app.buttons["mac.more.open.capture"])
+        mode("资料")
+        press(app.buttons["capture.materials.add"])
+        let sheet = app.sheets.firstMatch
+        let save = sheet.buttons["保存"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        let body = sheet.textFields["正文或摘要（支持 Markdown）"]
+        press(body)
+        body.typeText("394706")
+        body.typeKey(.tab, modifierFlags: [])
+        XCTAssertTrue(save.isEnabled)
+        press(save)
+        let article = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'capture.materials.open.'")).firstMatch
+        press(article)
+        let convert = sheet.buttons["转为行动"]
+        let saveThought = sheet.buttons["保存想法"]
+        XCTAssertTrue(convert.waitForExistence(timeout: 5))
+        XCTAssertTrue(saveThought.waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["在看"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.frame.contains(convert.frame))
+        XCTAssertTrue(sheet.frame.contains(saveThought.frame))
+        XCTAssertTrue(convert.isHittable)
+        XCTAssertTrue(sheet.staticTexts["和 AI 讨论"].exists)
+        XCTAssertFalse(saveThought.isEnabled)
+        press(convert)
+        let confirm = app.buttons["确认攻关任务"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        press(app.buttons["取消"])
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["撤销转化"].exists)
+        press(sheet.buttons["完成"])
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(article.exists)
+    }
+    #endif
 }
